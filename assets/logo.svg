@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172033"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(26 22) rotate(45) scale(86)">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="doc" x1="64" y1="28" x2="64" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <linearGradient id="tray" x1="20" y1="64" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="48%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4338CA"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="80" y1="22" x2="106" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <filter id="shadow" x="14" y="20" width="100" height="94" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#020617" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+
+  <!-- App tile background -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#glow)"/>
+  <rect x="7" y="7" width="114" height="114" rx="27" stroke="#334155" stroke-opacity="0.7" stroke-width="2"/>
+
+  <!-- Stacked archive documents -->
+  <g filter="url(#shadow)">
+    <!-- Back revision card -->
+    <rect x="33" y="21" width="62" height="32" rx="8" fill="#475569"/>
+    <rect x="33.75" y="21.75" width="60.5" height="30.5" rx="7.25" stroke="#64748B" stroke-opacity="0.45" stroke-width="1.5"/>
+
+    <!-- Front living TASK.md card -->
+    <rect x="27" y="29" width="74" height="54" rx="9" fill="url(#doc)"/>
+    <rect x="37" y="40" width="24" height="5.5" rx="2.75" fill="#0EA5E9"/>
+    <rect x="37" y="51" width="44" height="4.5" rx="2.25" fill="#94A3B8"/>
+    <rect x="37" y="60.5" width="30" height="4.5" rx="2.25" fill="#CBD5E1"/>
+
+    <!-- Front archive tray with center pull notch -->
+    <path d="M20 75C20 70.029 24.029 66 29 66H45.5C49.5 66 51.2 75 56 75H72C76.8 75 78.5 66 82.5 66H99C103.971 66 108 70.029 108 75V92C108 99.732 101.732 106 94 106H34C26.268 106 20 99.732 20 92V75Z" fill="url(#tray)"/>
+    <path d="M21 75C21 70.582 24.582 67 29 67H45.5C48.7 67 50.4 76 56 76H72C77.6 76 79.3 67 82.5 67H99C103.418 67 107 70.582 107 75V92C107 99.18 101.18 105 94 105H34C26.82 105 21 99.18 21 92V75Z" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+    <rect x="52" y="88.5" width="24" height="4.5" rx="2.25" fill="#E0F2FE" fill-opacity="0.78"/>
+  </g>
+
+  <!-- Verified milestone checkpoint seal -->
+  <circle cx="94" cy="36" r="16.5" fill="#0F172A"/>
+  <circle cx="94" cy="36" r="13.5" fill="url(#badge)"/>
+  <path d="M88 36.4L92.1 40.5L100.5 31.8" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

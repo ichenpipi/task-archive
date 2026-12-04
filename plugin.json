@@ -1,0 +1,31 @@
+{
+  "name": "task-archive",
+  "displayName": "Task Archive",
+  "version": "1.0.0",
+  "description": "Save AI coding task plans, revisions, and test evidence at each milestone so new sessions pick up cleanly even after abrupt exits.",
+  "logo": "assets/logo.svg",
+  "category": [
+    "Productivity",
+    "Developer Tools"
+  ],
+  "suggestedPrompts": [
+    "Check .agent-archive/ for prior decisions on this module before we start",
+    "Create a new task archive for this plan and save milestones as we go",
+    "Audit .agent-archive/ with doctor and summarize stalled or unclosed tasks"
+  ],
+  "author": {
+    "name": "ichenpipi",
+    "url": "https://github.com/ichenpipi"
+  },
+  "homepage": "https://github.com/ichenpipi/task-archive",
+  "repository": "https://github.com/ichenpipi/task-archive",
+  "license": "MIT",
+  "keywords": [
+    "task-archive",
+    "handoff",
+    "checkpoint",
+    "ai-agents",
+    "agent-skills",
+    "productivity"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "task-archive",
+  "description": "Save AI coding task plans, revisions, and test evidence at each milestone so new sessions pick up cleanly.",
+  "owner": {
+    "name": "ichenpipi",
+    "url": "https://github.com/ichenpipi"
+  },
+  "metadata": {
+    "description": "Checkpoint-first task archiving for AI coding agents",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "task-archive",
+      "version": "1.0.0",
+      "description": "Save AI coding task plans, revisions, and test evidence at each milestone so new sessions pick up cleanly even after abrupt exits.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "task-archive-recall": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 -B ./hooks/session_start.py --format antigravity || python -B ./hooks/session_start.py --format antigravity",
+        "timeout": 10
+      }
+    ]
+  }
+}
