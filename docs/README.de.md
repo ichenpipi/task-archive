@@ -11,7 +11,7 @@
 
 Sorgt dafür, dass deine KI-Coding-Aufgaben nicht verloren gehen, wenn du eine Sitzung mittendrin schließt und eine neue startest.
 
-`task-archive` speichert Pläne, Revisionen, Sitzungszeiger und Testnachweise an jedem Meilenstein unter `.agent-archive/`. Du kannst es als **eigenständigen Agent Skill** oder als **vollständiges Plugin** (mit automatischem `SessionStart`-Hinweis in Antigravity, Claude Code, Codex und WorkBuddy) installieren.
+`task-archive` speichert Pläne, Revisionen, Sitzungszeiger und Testnachweise an jedem Meilenstein unter `.agent-archive/`. Du kannst es als **eigenständigen Agent Skill** oder als **vollständiges Plugin** (mit automatischem `SessionStart`-Hinweis in Antigravity, Claude Code, Codex, WorkBuddy und Cursor) installieren.
 
 ## Warum dieses Tool?
 
@@ -32,7 +32,8 @@ Wenn du in einem Projekt mit `.agent-archive/` eine neue Sitzung öffnest, injiz
 Offene Aufgaben:
 - `20261201_auth-refresh` [In Arbeit] (Auth; PR#42; aktualisiert 2026-12-03): Refresh-Flow umgesetzt; Integrationstests offen
 - `20261120_cache-eviction` [Entwurf (14 Tg. inaktiv)] (Storage; aktualisiert 2026-11-20): LRU-Speicherspitze unter Lastspitzen untersuchen
-Vor dem Debuggen, Ändern oder Review eines zugehörigen Moduls `.agent-archive/INDEX.md` prüfen oder mit dem Skill `task-archive` frühere Notizen suchen; das Aufgabenarchiv an jedem Meilenstein aktualisieren.
+Vor dem Debuggen, Ändern oder Review eines zugehörigen Moduls `.agent-archive/INDEX.md` prüfen oder mit dem Skill `task-archive` frühere Notizen suchen; bei `/plan`, mehrstufigen oder review-intensiven Aufgaben ein Aufgabenarchiv an jedem Meilenstein anlegen oder aktualisieren.
+Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
 ## Installation
@@ -61,7 +62,7 @@ Oder kopiere `skills/task-archive/` (`SKILL.md`, `scripts/task_archive.py` und `
 
 Als Plugin installiert prüft jede neue Sitzung automatisch auf `.agent-archive/`:
 
-- **Archiv vorhanden**: Injiziert eine kompakte Übersicht (bis zu 8 offene Aufgaben plus Zähler für erledigte/abgeschlossene Aufgaben), inklusive Git-Unterordner-Suche und Multi-Root-Workspaces.
+- **Archiv vorhanden**: Injiziert eine kompakte Übersicht (bis zu 8 offene Aufgaben, Zähler für erledigte/abgeschlossene Aufgaben sowie Hinweise auf beschädigte Aufgabenordner), inklusive Git-Unterordner-Suche und Multi-Root-Workspaces.
 - **Kein Archiv**: Beendet sich lautlos mit `{}` ohne Token-Verbrauch.
 
 Einrichtung je Client:
@@ -71,9 +72,9 @@ Einrichtung je Client:
 | **Antigravity** | Repository unter `~/.gemini/config/plugins/task-archive/` oder `<repo>/.agents/plugins/task-archive/` ablegen (nutzt `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/`). |
 | **Claude Code / WorkBuddy** | Als Plugin-Marketplace hinzufügen (z. B. `/plugin marketplace add ichenpipi/task-archive` und danach `/plugin install task-archive@task-archive` in Claude Code) oder `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` registrieren (lädt `skills/` und `hooks/claude-codex-hooks.json`). |
 | **Codex** | Dieses Repository über `.codex-plugin/plugin.json` als Codex-Plugin-Ordner installieren (lädt `skills/` und `hooks/claude-codex-hooks.json`). |
-| **Cursor** | Über `.cursor-plugin/plugin.json` als Cursor-Plugin installieren (lädt `skills/` und `hooks/cursor-hooks.json`), oder Skill installieren (Option A), `python -B "<skill directory>/scripts/task_archive.py" setup-rules --target .cursor/rules/task-archive.mdc` ausführen (auf macOS/Linux ggf. `python3`) und optional `.cursor/hooks.json` wie unten ergänzen. |
+| **Cursor** | Über `.cursor-plugin/plugin.json` als Cursor-Plugin installieren (lädt `skills/` und `hooks/cursor-hooks.json`), oder Skill installieren (Option A), `setup-rules --target .cursor/rules/task-archive.mdc` ausführen und optional `.cursor/hooks.json` wie unten ergänzen. |
 
-Optionales `.cursor/hooks.json`-Beispiel (Cursor verlangt `"version": 1` und camelCase `"sessionStart"`):
+Optionales `.cursor/hooks.json`-Beispiel (Cursor verlangt `"version": 1` und camelCase `"sessionStart"`; auf macOS/Linux ggf. `python3`, unter Windows in JSON `/` oder `\\` nutzen):
 
 ```json
 {
@@ -90,7 +91,7 @@ Optionales `.cursor/hooks.json`-Beispiel (Cursor verlangt `"version": 1` und cam
 
 ### Installation prüfen
 
-Ersetze `python` bei Bedarf durch `python3` oder `py -3`:
+Ersetze `<skill directory>` durch deinen installierten `task-archive`-Skill-Ordner und `python` bei Bedarf durch `python3` oder `py -3`:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" --help
@@ -112,7 +113,7 @@ Teste anschließend in einer neuen Sitzung:
 - **In deiner Sprache**: 10 integrierte Sprachen (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) für Vorlagen, Index, Diagnose, `setup-rules` und `SessionStart`-Hooks; Repo-Standard in `.agent-archive/config.json` plus freie Überschreibungen für weitere Sprachen.
 - **Ein Befehl pro Meilenstein**: `checkpoint` aktualisiert Status, ergänzt `CHANGELOG.md`, aktualisiert `SESSIONS.md`, kopiert Dateien nach `evidence/`, synchronisiert den `TASK.md`-Header, prüft Links und erstellt `INDEX.md` neu.
 - **Auch ohne Host-Sitzungs-ID**: Nutzt echte Client-IDs, falls vorhanden, oder erzeugt eine kurze Fallback-ID (`YYYYMMDD-<agent>-<6hex>`) zur Wiederverwendung in derselben Sitzung.
-- **Gesamtprüfung**: `doctor` findet defekte Metadaten, tote relative Links, Temp- oder lokale Absolutpfade (Codeblöcke ausgenommen), inaktive Aufgaben und abgeschlossene Aufgaben mit noch offenen Sitzungen.
+- **Gesamtprüfung**: `doctor` (mit `--strict` für CI-Exit-Code 1) findet ungültige `config.json`, defekte Metadaten, tote oder Backslash-Links, Temp- oder lokale Absolutpfade (Codeblöcke ausgenommen), inaktive Aufgaben und abgeschlossene Aufgaben mit noch offenen Sitzungen.
 
 ## Archiv-Struktur
 
@@ -138,13 +139,13 @@ Teste anschließend in einer neuen Sitzung:
 | `init` | Erstellt `tasks/YYYYMMDD_<slug>/`, legt Startdateien an, registriert optional die erste Sitzung und aktualisiert `INDEX.md` |
 | `search` | Sucht Aufgaben nach Stichwort, `--module`, `--status` oder `--ref` (durchsucht auch optionale migrierte Notizen in `tasks/<id>/legacy/*.md`, außer mit `--no-legacy`) |
 | `checkpoint` | Aktualisiert Status, Changelog, Sitzungszusammenfassung, Nachweise, `TASK.md`-Header und `INDEX.md` in einem Aufruf |
-| `setup-rules` | Fügt die verwaltete 2-Zeilen-Erinnerung in `AGENTS.md`, `CLAUDE.md` oder `.mdc` hinzu, aktualisiert oder entfernt sie sauber |
+| `setup-rules` | Fügt die verwaltete 2-Zeilen-Erinnerung in `AGENTS.md`, `CLAUDE.md`, `.mdc` oder versteckten Regelordnern (`.claude/`, `.github/`, `.codex/`, `.agents/`) hinzu, aktualisiert oder entfernt sie sauber |
 | `log-session` | Fügt eine Sitzungszeile hinzu oder aktualisiert sie; `--supersede-active` markiert alte aktive Sitzungen bei Übernahme |
 | `log-change` | Hängt einen Iterations-/Review-Eintrag an `CHANGELOG.md` an, führt Referenzen zusammen und synchronisiert den `TASK.md`-Header |
 | `collect` | Kopiert Berichte, Logs oder Screenshots nach `evidence/` und gibt relative Markdown-Links aus |
 | `set-status` | Aktualisiert Status und Zusammenfassung, synchronisiert `TASK.md`-Header, schließt optional aktive Sitzungen und prüft Links |
-| `doctor` | Prüft das gesamte Archiv auf fehlerhafte Metadaten, Link-Risiken, veraltete Aufgaben und offene Sitzungen |
-| `index` | Erzeugt `<root>/INDEX.md` mit Inaktivitätsmarkern neu |
+| `doctor` | Prüft das gesamte Archiv auf ungültige `config.json`, fehlerhafte Metadaten, Link-Risiken, veraltete Aufgaben und offene Sitzungen (`--strict` beendet mit Code 1) |
+| `index` | Erzeugt `<root>/INDEX.md` mit Inaktivitätsmarkern neu (mit `--save-config` zum Speichern von `--lang` / `--stale-days` in `config.json`) |
 
 ## Eigene Sprachlabels (`config.json`)
 

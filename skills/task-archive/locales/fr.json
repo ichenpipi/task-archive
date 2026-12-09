@@ -95,6 +95,7 @@
   "warn_temp_path": "Chemin de répertoire temporaire détecté ; collectez les preuves durables dans evidence/ avec des liens relatifs.",
   "warn_file_uri": "URI absolue file:// détectée ; s'il s'agit d'une preuve de vérification, déplacez-la dans evidence/ avec un lien relatif.",
   "warn_broken_rel": "La cible du lien relatif n'existe pas.",
+  "warn_backslash_rel": "Le lien relatif utilise des antislashs ; utilisez des slashs (/) pour la compatibilité Markdown multiplateforme.",
   "warn_abs_path": "Chemin absolu local détecté ; placez les rapports ou captures dans evidence/ avec des liens relatifs.",
   "search_filename_hit": "Nom de fichier correspondant : {path}",
   "search_label_module": "Module",
@@ -107,11 +108,16 @@
   "doctor_date_order": "Dans meta.json, created_at ({created_at}) est postérieur à updated_at ({updated_at}).",
   "doctor_invalid_field": "Le champ `{field}` de meta.json a un type ou une valeur invalide.",
   "doctor_invalid_session": "La session #{index} de meta.json n'a pas de session_id ou utilise un statut non pris en charge : `{status}`.",
+  "doctor_invalid_session_date": "La session #{index} de meta.json a des dates invalides ou inversées (started_at={started_at}, updated_at={updated_at}).",
+  "doctor_missing_task_doc": "Fichier {task_doc} requis manquant.",
+  "doctor_missing_header_anchors": "Balises d'en-tête de métadonnées appariées manquantes dans {task_doc}.",
+  "doctor_invalid_task_dir": "Dossier de tâche invalide : {error}",
   "rules_line_1": "- Avant de déboguer, refactoriser, concevoir ou relire un module, consultez `{root}/INDEX.md` (ou utilisez la skill `task-archive` pour rechercher les tâches précédentes) si `{root}/` existe, et vérifiez les notes par rapport au code actuel.",
-  "rules_line_2": "- Pour les travaux multi-sessions, multi-étapes ou nécessitant des revues, utilisez la skill `task-archive` pour enregistrer plans, décisions et résultats de vérification à chaque jalon.",
+  "rules_line_2": "- Pour `/plan`, les travaux multi-sessions, multi-étapes, les revues (y compris les artifacts client) ou les retouches qui s'étendent sur plusieurs tours, utilisez `task-archive` pour enregistrer plans, décisions et preuves dans `{root}/` à chaque jalon.",
   "hook_header": "[task-archive] Archive détectée dans `{root_name}/` ({active} en cours/brouillon/bloquées, {done} terminées, {closed} abandonnées/archivées).",
   "hook_open_tasks_heading": "Tâches ouvertes :",
   "hook_updated_prefix": "mise à jour {date}",
   "hook_more_tasks": "- ({remaining} de plus dans `{root_name}/INDEX.md`)",
-  "hook_footer": "Avant de déboguer, modifier ou relire un module lié, consultez `{root_name}/INDEX.md` ou utilisez la skill `task-archive` pour rechercher les notes précédentes ; mettez à jour l'archive à chaque jalon."
+  "hook_malformed_notice": "Dossiers de tâches mal formés ({count}) : {dirs} (lancez `task_archive.py doctor` pour diagnostiquer).",
+  "hook_footer": "Avant de déboguer, modifier ou relire un module lié, consultez `{root_name}/INDEX.md` ou utilisez la skill `task-archive` pour rechercher les notes précédentes ; créez ou mettez à jour une archive à chaque jalon pour `/plan`, les tâches multi-étapes ou les revues."
 }

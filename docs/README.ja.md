@@ -11,7 +11,7 @@
 
 AI コーディングセッションの途中でチャットを閉じても、次のセッションでスムーズに作業を引き継げるようにするタスクアーカイブツールです。
 
-`task-archive` は計画、変更履歴、セッションポインタ、テスト証跡をマイルストーンごとに `.agent-archive/` へ保存します。**単体 Agent Skill** としても、**フル Plugin**（Antigravity、Claude Code、Codex、WorkBuddy でのセッション開始時自動リマインド付き）としても導入できます。
+`task-archive` は計画、変更履歴、セッションポインタ、テスト証跡をマイルストーンごとに `.agent-archive/` へ保存します。**単体 Agent Skill** としても、**フル Plugin**（Antigravity、Claude Code、Codex、WorkBuddy、Cursor でのセッション開始時自動リマインド付き）としても導入できます。
 
 ## 解決する課題
 
@@ -32,7 +32,8 @@ AI コーディングセッションの途中でチャットを閉じても、�
 未完了タスク：
 - `20261201_auth-refresh` [進行中] (Auth; PR#42; 更新 2026-12-03): トークン更新フロー実装済み、結合テスト待ち
 - `20261120_cache-eviction` [下書き（14 日滞留）] (Storage; 更新 2026-11-20): バースト負荷時の LRU メモリ急増を調査
-関連モジュールの調査・修正・レビュー前に `.agent-archive/INDEX.md` を確認するか `task-archive` スキルで過去記録を検索し、各マイルストーンでアーカイブを更新してください。
+関連モジュールの調査・修正・レビュー前に `.agent-archive/INDEX.md` を確認するか `task-archive` スキルで過去記録を検索し、`/plan` や複数段階・レビュー作業では各マイルストーンでタスクアーカイブを作成または更新してください。
+Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
 ## インストール
@@ -61,7 +62,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 プラグインを導入すると、新しいセッション開始時に `.agent-archive/` の有無を自動チェックします。
 
-- **アーカイブあり**：未完了タスクの簡潔なサマリー（最大 8 件＋完了・終了件数）をコンテキストへ自動注入。Git サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。
+- **アーカイブあり**：未完了タスクの簡潔なサマリー（最大 8 件＋完了・終了件数＋破損ディレクトリ警告）をコンテキストへ自動注入。Git サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。
 - **アーカイブなし**：`{}` を返して静かに終了し、トークンを消費しません。
 
 各クライアントへの導入方法：
@@ -71,9 +72,9 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 | **Antigravity** | リポジトリを `~/.gemini/config/plugins/task-archive/` または `<repo>/.agents/plugins/task-archive/` に配置（ルートの `plugin.json`、`hooks.json`、`rules/AGENTS.md`、`skills/` を読み込み）。 |
 | **Claude Code / WorkBuddy** | プラグインマーケットプレイスとして追加（例：Claude Code で `/plugin marketplace add ichenpipi/task-archive` → `/plugin install task-archive@task-archive`）、または `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` を登録（`skills/` と `hooks/claude-codex-hooks.json` を読み込み）。 |
 | **Codex** | `.codex-plugin/plugin.json` を含むプラグインディレクトリとしてインストール（`skills/` と `hooks/claude-codex-hooks.json` を読み込み）。 |
-| **Cursor** | `.cursor-plugin/plugin.json` を使って Cursor プラグインとして導入（`skills/` と `hooks/cursor-hooks.json` を自動読み込み）、または方法 A で Skill を導入後 `python -B "<skill directory>/scripts/task_archive.py" setup-rules --target .cursor/rules/task-archive.mdc`（macOS/Linux は必要に応じて `python3`）で常時ルールを有効化し、任意で下の `.cursor/hooks.json` を追加します。 |
+| **Cursor** | `.cursor-plugin/plugin.json` で Cursor プラグインとして導入（`skills/` と `hooks/cursor-hooks.json` を自動読み込み）、または方法 A で Skill を導入後に `setup-rules --target .cursor/rules/task-archive.mdc` で常時ルールを有効化し、必要に応じて下の `.cursor/hooks.json` を追加します。 |
 
-任意の `.cursor/hooks.json` 例（Cursor では `"version": 1` とキャメルケース `"sessionStart"` が必須）：
+任意の `.cursor/hooks.json` 例（Cursor では `"version": 1` とキャメルケース `"sessionStart"` が必須；macOS/Linux は必要に応じて `python3`、Windows の JSON パスは `/` または `\\` を使用）：
 
 ```json
 {
@@ -90,7 +91,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 ### 動作確認
 
-環境に応じて `python` を `python3` または `py -3` に置き換えてください：
+`<skill directory>` をインストール先の `task-archive` スキルディレクトリに置き換え、環境に応じて `python` を `python3` または `py -3` に変えて実行してください：
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" --help
@@ -112,7 +113,7 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 - **多言語対応**：10 言語（`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`）を標準内蔵し、テンプレート・索引・診断・`setup-rules`・`SessionStart` フックを一貫してローカライズ。`.agent-archive/config.json` でデフォルト保存および他言語のカスタム上書きも可能です。
 - **1 コマンドでマイルストーン更新**：`checkpoint` 1 回でステータス変更、`CHANGELOG.md` 追記、`SESSIONS.md` 更新、`evidence/` 収集、`TASK.md` ヘッダ同期、リンク検査、`INDEX.md` 再生成をまとめて実行します。
 - **ホストのセッション ID 不要でも動作**：クライアントから ID を取得できればそのまま使い、取得できない場合は短縮 ID（`YYYYMMDD-<agent>-<6hex>`）を自動発行して同一セッション内で再利用できます。
-- **アーカイブ全体の健全性診断**：`doctor` で破損した `meta.json`、リンク切れ、一時パスやローカル絶対パス（コードブロック除外）、滞留タスク、クローズ済みタスクに残るアクティブセッションを一括検出します。
+- **アーカイブ全体の健全性診断**：`doctor`（`--strict` で問題検出時に終了コード 1）で不正な `config.json` / `meta.json`、リンク切れやバックスラッシュ相対パス、一時パスやローカル絶対パス（コードブロック除外）、滞留タスク、クローズ済みタスクに残るアクティブセッションを一括検出します。
 
 ## ディレクトリ構成
 
@@ -138,13 +139,13 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | `init` | `tasks/YYYYMMDD_<slug>/` を作成し、初期ドキュメント生成・必要に応じた初回セッション登録・`INDEX.md` 更新を実行 |
 | `search` | キーワード、`--module`、`--status`、`--ref` でタスク検索（`--no-legacy` 指定時を除き `tasks/<id>/legacy/*.md` の移行済み読み取り専用ノートも対象） |
 | `checkpoint` | ステータス、変更履歴、セッション要約、証跡ファイル、`TASK.md` ヘッダ、`INDEX.md` を 1 回で更新 |
-| `setup-rules` | `AGENTS.md` / `CLAUDE.md` / `.mdc` に管理対象の 2 行リマインドルールを追加・更新・削除 |
+| `setup-rules` | `AGENTS.md` / `CLAUDE.md` / `.mdc` や `.claude/`・`.github/` などの隠しルール配下に管理対象の 2 行リマインドルールを追加・更新・削除 |
 | `log-session` | セッション行を追加・更新。引き継ぎ時は `--supersede-active` で旧アクティブセッションを自動置換 |
 | `log-change` | `CHANGELOG.md` に変更・レビュー記録を追記し、チケット参照を統合して `TASK.md` ヘッダを同期 |
 | `collect` | レポート・ログ・スクリーンショットを `evidence/` にコピーし、相対 Markdown リンクを出力 |
 | `set-status` | ステータスと要約を更新し、`TASK.md` ヘッダ同期・任意のセッション終了・リンク検査を実行 |
-| `doctor` | アーカイブ全体を検査し、メタデータ異常・リンク問題・滞留タスク・未終了セッションを一覧化 |
-| `index` | `<root>/INDEX.md` を再生成し滞留日数を付与 |
+| `doctor` | アーカイブ全体を検査し、`config.json` / メタデータ異常・リンク問題・滞留タスク・未終了セッションを一覧化（`--strict` で異常時終了コード 1） |
+| `index` | `<root>/INDEX.md` を再生成し滞留日数を付与（`--save-config` で `--lang` / `--stale-days` を `config.json` に保存） |
 
 ## カスタム言語ラベル（`config.json`）
 

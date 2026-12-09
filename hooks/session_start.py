@@ -25,9 +25,20 @@ MAX_ACTIVE_ITEMS = 8
 # Maximum character length for a single task summary line in the injected context
 MAX_SUMMARY_CHARS = 100
 
+# Maximum stdin payload size read from host hook invocation (1 MiB)
+MAX_STDIN_BYTES = 1024 * 1024
+
 # Resolve sibling task_archive.py module without requiring installation as a package
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+# Directory containing the bundled task-archive CLI script
 SCRIPTS_DIR = PLUGIN_ROOT / "skills" / "task-archive" / "scripts"
+
+# Bundled SKILL.md path exposed in startup context for skill-budget-truncated sessions
+SKILL_FILE = PLUGIN_ROOT / "skills" / "task-archive" / "SKILL.md"
+
+# Bundled CLI script path exposed in startup context for direct milestone updates
+CLI_SCRIPT_FILE = SCRIPTS_DIR / "task_archive.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -46,10 +57,18 @@ def read_stdin_payload() -> dict[str, Any]:
 
     try:
         if hasattr(sys.stdin, "buffer"):
-            raw = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace").lstrip("\ufeff").strip()
+            raw_bytes = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+            if len(raw_bytes) > MAX_STDIN_BYTES:
+                return {}
+
+            raw = raw_bytes.decode("utf-8-sig", errors="replace").lstrip("\ufeff").strip()
         else:
-            raw = sys.stdin.read().lstrip("\ufeff").strip()
-    except OSError:
+            raw_text = sys.stdin.read(MAX_STDIN_BYTES + 1)
+            if len(raw_text) > MAX_STDIN_BYTES:
+                return {}
+
+            raw = raw_text.lstrip("\ufeff").strip()
+    except (OSError, UnicodeDecodeError):
         return {}
 
     if not raw:
@@ -90,7 +109,12 @@ def detect_host_format(payload: dict[str, Any], explicit_format: str) -> str:
     if os.environ.get("COPILOT_CLI") or os.environ.get("GITHUB_COPILOT_CLI"):
         return "copilot"
 
-    if os.environ.get("PLUGIN_ROOT") and not os.environ.get("CLAUDE_PLUGIN_ROOT"):
+    has_non_agy_plugin_root = (
+        bool(os.environ.get("CLAUDE_PLUGIN_ROOT")) or
+        bool(os.environ.get("CODEX_PLUGIN_ROOT")) or
+        bool(os.environ.get("CURSOR_PLUGIN_ROOT"))
+    )
+    if os.environ.get("PLUGIN_ROOT") and not has_non_agy_plugin_root:
         return "antigravity"
 
     return "claude-codex"
@@ -133,14 +157,48 @@ def resolve_workspace_roots(payload: dict[str, Any], explicit_workspace: str) ->
     for raw_path in candidates:
         try:
             resolved = Path(raw_path).expanduser().resolve()
-        except OSError:
+            is_valid_dir = resolved.is_dir()
+        except (OSError, RuntimeError, ValueError):
             continue
 
-        if resolved.is_dir() and resolved not in seen:
+        if is_valid_dir and resolved not in seen:
             seen.add(resolved)
             roots.append(resolved)
 
     return roots
+
+
+def validate_hook_root_name(raw_root_name: str) -> str:
+    """
+    Validates that --root-name is a safe relative archive directory path without traversal or control characters.
+
+    :param raw_root_name: Raw --root-name CLI value
+    :returns: Normalized POSIX-style relative archive path
+    """
+
+    if not isinstance(raw_root_name, str):
+        raise ValueError("Invalid --root-name: expected a string.")
+
+    if any(ch in raw_root_name for ch in ("`", "\r", "\n", "\x00")):
+        raise ValueError(f"Invalid --root-name: contains unsafe characters ({raw_root_name!r})")
+
+    raw_stripped = raw_root_name.strip()
+    raw_path = Path(raw_stripped)
+    if raw_path.is_absolute() or raw_stripped.startswith(("/", "\\")) or ":" in raw_stripped:
+        raise ValueError(f"Invalid --root-name: must be a relative path ({raw_root_name!r})")
+
+    cleaned = raw_stripped.replace("\\", "/").rstrip("/")
+    if not cleaned:
+        raise ValueError("Invalid --root-name: cannot be empty.")
+
+    segments: list[str] = []
+    for segment in cleaned.split("/"):
+        if not segment:
+            raise ValueError(f"Invalid --root-name: contains empty path segment ({raw_root_name!r})")
+
+        segments.append(ta.validate_safe_single_segment(segment, "archive root segment"))
+
+    return "/".join(segments)
 
 
 def find_git_repo_root(start_dir: Path) -> Path | None:
@@ -153,8 +211,11 @@ def find_git_repo_root(start_dir: Path) -> Path | None:
 
     current = start_dir
     while True:
-        if (current / ".git").exists():
-            return current
+        try:
+            if (current / ".git").exists():
+                return current
+        except OSError:
+            return None
 
         parent = current.parent
         if parent == current:
@@ -180,6 +241,7 @@ def find_archive_roots(
     :returns: Ordered deduplicated list of (archive_root, display_label) tuples
     """
 
+    clean_root_name = validate_hook_root_name(root_name)
     multi_workspace = len(workspace_roots) > 1
     found: list[tuple[Path, str]] = []
     seen_archives: set[Path] = set()
@@ -200,16 +262,26 @@ def find_archive_roots(
             current = parent
 
         for directory in search_dirs:
-            candidate = (directory / root_name).resolve()
-            if candidate in seen_archives:
-                break
+            try:
+                resolved_dir = directory.resolve()
+                candidate = (resolved_dir / clean_root_name).resolve()
+                if candidate == resolved_dir:
+                    continue
 
-            if (candidate / ta.TASKS_DIR_NAME).is_dir():
+                candidate.relative_to(resolved_dir)
+                if candidate in seen_archives:
+                    break
+
+                is_archive = (candidate / ta.TASKS_DIR_NAME).is_dir()
+            except (OSError, RuntimeError, ValueError):
+                continue
+
+            if is_archive:
                 seen_archives.add(candidate)
                 if multi_workspace or directory != ws_root:
-                    label = f"{directory.name}/{root_name}" if directory.name else root_name
+                    label = f"{directory.name}/{clean_root_name}" if directory.name else clean_root_name
                 else:
-                    label = root_name
+                    label = clean_root_name
 
                 found.append((candidate, label))
                 break
@@ -237,17 +309,15 @@ def build_startup_context(
 
     effective_lang = ta.resolve_effective_lang(archive_root)
     loc = ta.get_locale_strings(archive_root, effective_lang)
-    try:
-        stale_days = ta.resolve_effective_stale_days(archive_root, None)
-    except ValueError:
-        stale_days = ta.DEFAULT_STALE_DAYS
+    stale_days = ta.resolve_effective_stale_days(archive_root, None)
 
     try:
-        today_date = date.fromisoformat(ta.parse_iso_date(today_iso))
+        today_date = ta.parse_strict_iso_date(ta.parse_iso_date(today_iso))
     except ValueError:
         today_date = date.today()
 
-    active_records: list[dict[str, Any]] = []
+    active_records: list[tuple[str, dict[str, Any]]] = []
+    malformed_dirs: list[str] = []
     done_count = 0
     closed_count = 0
 
@@ -256,34 +326,37 @@ def build_startup_context(
             continue
 
         if not (child / ta.META_FILE_NAME).is_file():
+            malformed_dirs.append(" ".join(child.name.splitlines()).strip())
             continue
 
         try:
             meta = ta.load_meta(child)
         except Exception:
+            malformed_dirs.append(" ".join(child.name.splitlines()).strip())
             continue
 
         status_key = str(meta.get("status", "in_progress"))
         if status_key in ("in_progress", "draft", "blocked"):
-            active_records.append(meta)
+            active_records.append((child.name, meta))
         elif status_key == "done":
             done_count += 1
         else:
             closed_count += 1
 
     total_count = len(active_records) + done_count + closed_count
-    if total_count == 0:
+    if total_count == 0 and not malformed_dirs:
         return ""
 
-    def sort_key(item: dict[str, Any]) -> tuple[str, str]:
+    def sort_key(item: tuple[str, dict[str, Any]]) -> tuple[str, str]:
         """
-        Orders active records by updated_at then task ID descending.
+        Orders active records by updated_at then task directory name descending.
 
-        :param item: Task metadata dictionary
+        :param item: Tuple of (directory name, task metadata dictionary)
         :returns: Sorting tuple
         """
 
-        return (str(item.get("updated_at", "")), str(item.get("id", "")))
+        dir_name, meta_dict = item
+        return (str(meta_dict.get("updated_at", "")), str(meta_dict.get("id", dir_name)))
 
     active_records.sort(key=sort_key, reverse=True)
 
@@ -298,15 +371,15 @@ def build_startup_context(
 
     if active_records:
         lines.append(loc["hook_open_tasks_heading"])
-        for record in active_records[:MAX_ACTIVE_ITEMS]:
-            task_id = " ".join(str(record.get("id", "")).splitlines()).strip()
+        for dir_name, record in active_records[:MAX_ACTIVE_ITEMS]:
+            task_id = " ".join(dir_name.splitlines()).strip()
             status_key = str(record.get("status", "in_progress"))
-            status_label = loc["task_status"].get(status_key, status_key)
+            status_label = ta.collapse_single_line(str(loc["task_status"].get(status_key, status_key)))
             updated_raw = " ".join(str(record.get("updated_at") or "-").splitlines()).strip() or "-"
 
-            if status_key in ta.STALE_CHECK_STATUSES:
+            if stale_days > 0 and status_key in ta.STALE_CHECK_STATUSES:
                 try:
-                    idle_days = (today_date - date.fromisoformat(updated_raw)).days
+                    idle_days = (today_date - ta.parse_strict_iso_date(updated_raw)).days
                     if idle_days >= stale_days:
                         status_label += loc["index_stale_suffix"].format(days=idle_days)
                 except ValueError:
@@ -335,6 +408,14 @@ def build_startup_context(
         if len(active_records) > MAX_ACTIVE_ITEMS:
             remaining = len(active_records) - MAX_ACTIVE_ITEMS
             lines.append(loc["hook_more_tasks"].format(remaining=remaining, root_name=root_name))
+
+    # Surface malformed task folders so broken metadata is never silently hidden at startup
+    if malformed_dirs:
+        shown_dirs = ", ".join(f"`{name}`" for name in malformed_dirs[:3])
+        if len(malformed_dirs) > 3:
+            shown_dirs += f" (+{len(malformed_dirs) - 3})"
+
+        lines.append(loc["hook_malformed_notice"].format(count=len(malformed_dirs), dirs=shown_dirs))
 
     lines.append(loc["hook_footer"].format(root_name=root_name))
 
@@ -404,10 +485,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        safe_root_name = validate_hook_root_name(args.root_name)
         payload = read_stdin_payload()
         host_format = detect_host_format(payload, args.format)
         workspace_roots = resolve_workspace_roots(payload, args.workspace)
-        matched_archives = find_archive_roots(workspace_roots, args.root_name)
+        matched_archives = find_archive_roots(workspace_roots, safe_root_name)
         context_blocks: list[str] = []
         for archive_root, display_label in matched_archives:
             # Isolate per-workspace errors so one broken archive never silences healthy workspaces
@@ -424,6 +506,9 @@ def main(argv: list[str] | None = None) -> int:
                 context_blocks.append(block)
 
         context = "\n\n".join(context_blocks)
+        if context:
+            # Append direct plugin paths once at the end across single- and multi-root workspaces
+            context = f"{context}\nSkill: `{SKILL_FILE.as_posix()}` | CLI: `{CLI_SCRIPT_FILE.as_posix()}`"
 
         response = format_hook_response(host_format, context)
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")

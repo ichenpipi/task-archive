@@ -95,6 +95,7 @@
   "warn_temp_path": "Caminho de pasta temporária detectado; colete evidências duráveis para evidence/ com links relativos.",
   "warn_file_uri": "URI absoluta file:// detectada; se for evidência de verificação, mova para evidence/ com link relativo.",
   "warn_broken_rel": "O destino do link relativo não existe.",
+  "warn_backslash_rel": "O link relativo usa barras invertidas; use barras normais (/) para compatibilidade Markdown multiplataforma.",
   "warn_abs_path": "Caminho local absoluto detectado; salve relatórios ou capturas em evidence/ usando links relativos.",
   "search_filename_hit": "Nome de arquivo correspondente: {path}",
   "search_label_module": "Módulo",
@@ -107,11 +108,16 @@
   "doctor_date_order": "Em meta.json, created_at ({created_at}) é posterior a updated_at ({updated_at}).",
   "doctor_invalid_field": "O campo `{field}` em meta.json tem tipo ou valor inválido.",
   "doctor_invalid_session": "A sessão #{index} em meta.json não tem session_id ou usa status não suportado: `{status}`.",
+  "doctor_invalid_session_date": "A sessão #{index} em meta.json tem datas inválidas ou invertidas (started_at={started_at}, updated_at={updated_at}).",
+  "doctor_missing_task_doc": "Arquivo obrigatório {task_doc} ausente.",
+  "doctor_missing_header_anchors": "{task_doc} não possui o par de âncoras de cabeçalho de metadados.",
+  "doctor_invalid_task_dir": "Diretório de tarefa inválido: {error}",
   "rules_line_1": "- Antes de depurar, refatorar, projetar ou revisar um módulo, confira `{root}/INDEX.md` (ou use a skill `task-archive` para buscar tarefas anteriores) se `{root}/` existir, e valide as notas contra o código atual.",
-  "rules_line_2": "- Para tarefas multissessão, em etapas ou com revisões intensas, use a skill `task-archive` para salvar planos, decisões e resultados de verificação a cada marco.",
+  "rules_line_2": "- Para `/plan`, tarefas multissessão, em etapas, com revisões (incluindo artifacts do cliente) ou ajustes pequenos que evoluem para várias rodadas, use `task-archive` para salvar planos, decisões e resultados em `{root}/` a cada marco.",
   "hook_header": "[task-archive] Arquivo detectado em `{root_name}/` ({active} em andamento/rascunho/bloqueadas, {done} concluídas, {closed} abandonadas/arquivadas).",
   "hook_open_tasks_heading": "Tarefas abertas:",
   "hook_updated_prefix": "atualizada {date}",
   "hook_more_tasks": "- (mais {remaining} em `{root_name}/INDEX.md`)",
-  "hook_footer": "Antes de depurar, editar ou revisar um módulo relacionado, verifique `{root_name}/INDEX.md` ou use a skill `task-archive` para buscar notas anteriores; atualize o arquivo de tarefas a cada marco."
+  "hook_malformed_notice": "Pastas de tarefas corrompidas ({count}): {dirs} (execute `task_archive.py doctor` para inspecionar).",
+  "hook_footer": "Antes de depurar, editar ou revisar um módulo relacionado, verifique `{root_name}/INDEX.md` ou use a skill `task-archive` para buscar notas anteriores; crie ou atualize um arquivo de tarefa a cada marco para `/plan`, tarefas em etapas ou revisões."
 }

@@ -6,12 +6,12 @@ English | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-T
 
 [![Tests](https://github.com/ichenpipi/task-archive/actions/workflows/test.yml/badge.svg)](https://github.com/ichenpipi/task-archive/actions/workflows/test.yml)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B%20%7C%20zero%20deps-blue.svg)](https://www.python.org/)
-[![Languages](https://img.shields.io/badge/languages-10-teal.svg)](docs/README.zh-CN.md)
+[![Languages](https://img.shields.io/badge/languages-10-teal.svg)](#custom-language-labels-configjson)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 Keep your AI coding tasks from getting lost when you drop a session and open a new one.
 
-`task-archive` saves plans, revisions, session pointers, and test evidence into `.agent-archive/` at natural milestones. You can install it as a **standalone Agent Skill** or as a **full Plugin** (with automatic startup recall on Antigravity, Claude Code, Codex, and WorkBuddy).
+`task-archive` saves plans, revisions, session pointers, and test evidence into `.agent-archive/` at natural milestones. You can install it as a **standalone Agent Skill** or as a **full Plugin** (with automatic startup recall on Antigravity, Claude Code, Codex, WorkBuddy, and Cursor).
 
 ## Why Use It?
 
@@ -25,14 +25,15 @@ Real AI sessions rarely end with a neat wrap-up. When context drifts or prioriti
 
 ## What It Looks Like
 
-When you open a fresh session in a project that has `.agent-archive/`, the plugin injects a compact reminder automatically:
+When you open a fresh session in a project that has `.agent-archive/`, the plugin adds a short reminder automatically:
 
 ```text
 [task-archive] Archive detected at `.agent-archive/` (2 active/draft/blocked, 3 done, 0 abandoned/archived).
 Open tasks (active/draft/blocked):
 - `20261201_auth-refresh` [In Progress] (Auth; PR#42; updated 2026-12-03): Refresh flow implemented; integration tests pending
 - `20261120_cache-eviction` [Draft (stale 14d)] (Storage; updated 2026-11-20): Investigate LRU memory spike under burst load
-Before debugging, editing, or reviewing a related module, check `.agent-archive/INDEX.md` or use the `task-archive` skill to search prior notes; update the task archive at each milestone.
+Before debugging, editing, or reviewing a related module, check `.agent-archive/INDEX.md` or use the `task-archive` skill to search prior notes; create or update a task archive at each milestone for `/plan`, multi-stage, or review-heavy work.
+Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
 ## Installation
@@ -61,7 +62,7 @@ Or copy `skills/task-archive/` (`SKILL.md`, `scripts/task_archive.py`, and `loca
 
 When installed as a plugin, every new session checks for `.agent-archive/` automatically:
 
-- **Archive found**: injects a compact summary (up to 8 open tasks plus completed and closed counts) at startup, supporting nested Git subdirectories and multi-root workspaces.
+- **Archive found**: adds a short startup summary (up to 8 open tasks, completed/closed counts, and any malformed task-folder alerts), supporting nested Git subdirectories and multi-root workspaces.
 - **No archive found**: exits silently with `{}` and zero token cost.
 
 Where to place or register the full repository:
@@ -71,9 +72,9 @@ Where to place or register the full repository:
 | **Antigravity** | Place repo at `~/.gemini/config/plugins/task-archive/` or `<repo>/.agents/plugins/task-archive/` (uses root `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/`). |
 | **Claude Code / WorkBuddy** | Add this repo as a plugin marketplace (for example `/plugin marketplace add ichenpipi/task-archive` then `/plugin install task-archive@task-archive` in Claude Code) or register its `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` (loads `skills/` and `hooks/claude-codex-hooks.json`). |
 | **Codex** | Install this repo as a Codex plugin directory using `.codex-plugin/plugin.json` (loads `skills/` and `hooks/claude-codex-hooks.json`). |
-| **Cursor** | Install via `.cursor-plugin/plugin.json` (loads `skills/` and `hooks/cursor-hooks.json`), or install the Skill (Option A) and run `python -B "<skill directory>/scripts/task_archive.py" setup-rules --target .cursor/rules/task-archive.mdc` (`<skill directory>` is your installed `task-archive` skill folder; use `python3` on macOS/Linux if needed) for always-on recall, with optional `.cursor/hooks.json` below. |
+| **Cursor** | Install via `.cursor-plugin/plugin.json` (loads `skills/` and `hooks/cursor-hooks.json`), or install the Skill (Option A) and run `setup-rules --target .cursor/rules/task-archive.mdc` for always-on recall, with optional `.cursor/hooks.json` below. |
 
-Optional `.cursor/hooks.json` example (Cursor requires `"version": 1` and camelCase `"sessionStart"`):
+Optional `.cursor/hooks.json` example (Cursor requires `"version": 1` and `"sessionStart"`; use `python3` on macOS/Linux if needed, and `/` or `\\` in Windows JSON paths):
 
 ```json
 {
@@ -90,7 +91,7 @@ Optional `.cursor/hooks.json` example (Cursor requires `"version": 1` and camelC
 
 ### Verify Your Installation
 
-Substitute `python3` or `py -3` if needed on your system:
+Replace `<skill directory>` with your installed `task-archive` skill folder, and substitute `python3` or `py -3` if needed on your system:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" --help
@@ -109,10 +110,10 @@ Then try this in a new session:
 ## What You Get
 
 - **Zero dependencies**: Pure Python 3.8+ standard library (`skills/task-archive/scripts/task_archive.py` and `hooks/session_start.py`).
-- **Matches your language**: Ships with 10 built-in languages (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) covering templates, indexes, diagnostics, `setup-rules`, and `SessionStart` hooks—with per-repo defaults in `.agent-archive/config.json` and custom overrides for any other language.
+- **Matches your language**: Ships with 10 built-in languages (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) covering templates, indexes, diagnostics, `setup-rules`, and `SessionStart` hooks. Defaults are stored in `.agent-archive/config.json`, with custom overrides for any other language.
 - **One command per milestone**: `checkpoint` updates status, appends `CHANGELOG.md`, updates `SESSIONS.md`, copies files into `evidence/`, refreshes the `TASK.md` header, checks links, and rebuilds `INDEX.md` in one call.
 - **Works without host session IDs**: Uses your client's real conversation ID when exposed, or generates a short fallback ID (`YYYYMMDD-<agent>-<6hex>`) you can reuse within the same session.
-- **Whole-archive health check**: `doctor` finds broken metadata, dead relative links, temp paths, Windows/macOS/Linux absolute paths (skipping code fences), stalled tasks, and closed tasks that still have an active session.
+- **Whole-archive health check**: `doctor` (with optional `--strict` CI exit code) finds invalid `config.json`, broken metadata, dead/backslash relative links, temp paths, Windows/macOS/Linux absolute paths (skipping code fences), stalled tasks, and closed tasks that still have an active session.
 
 ## Archive Layout
 
@@ -136,15 +137,15 @@ Then try this in a new session:
 | Command | What it does |
 | :--- | :--- |
 | `init` | Create `tasks/YYYYMMDD_<slug>/`, write localized starter files, optionally register an initial session, and refresh `INDEX.md` |
-| `search` | Search tasks by keyword, `--module`, `--status`, or `--ref` (also scans optional `tasks/<id>/legacy/*.md` migrated read-only notes unless `--no-legacy` is passed) |
+| `search` | Search tasks by keyword, `--module`, `--status`, or `--ref` (also scans `tasks/<id>/legacy/*.md` archived notes unless `--no-legacy` is passed) |
 | `checkpoint` | Update status, changelog, session summary, evidence files, `TASK.md` header, and `INDEX.md` in one call |
-| `setup-rules` | Add, update, or cleanly remove the managed 2-line recall rule in `AGENTS.md`, `CLAUDE.md`, or `.mdc` |
+| `setup-rules` | Add, update, or cleanly remove the managed 2-line recall rule in `AGENTS.md`, `CLAUDE.md`, `.mdc`, or hidden client rule folders (`.claude/`, `.github/`, `.codex/`, `.agents/`) |
 | `log-session` | Add or update a session row; pass `--supersede-active` when taking over an interrupted task |
 | `log-change` | Append an iteration/review note to `CHANGELOG.md`, merge refs, and sync the `TASK.md` header |
 | `collect` | Copy reports, logs, or screenshots into `evidence/` and print relative Markdown links |
 | `set-status` | Update status and summary, sync `TASK.md` header, optionally close active sessions, and check links |
-| `doctor` | Audit the entire archive for bad metadata, link risks, stalled tasks, and unclosed sessions |
-| `index` | Rebuild `<root>/INDEX.md` with stale-day markers |
+| `doctor` | Audit the entire archive for invalid `config.json`, bad metadata, link risks, stalled tasks, and unclosed sessions (`--strict` exits 1 on findings) |
+| `index` | Rebuild `<root>/INDEX.md` with stale-day markers (pass `--save-config` to save `--lang` / `--stale-days` to `config.json`) |
 
 ## Custom Language Labels (`config.json`)
 

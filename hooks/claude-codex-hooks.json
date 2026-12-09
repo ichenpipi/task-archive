@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B -c \"import os,runpy,sys;r=os.environ.get('CLAUDE_PLUGIN_ROOT') or os.environ.get('CODEX_PLUGIN_ROOT') or os.environ.get('PLUGIN_ROOT') or '.';p=os.path.join(r,'hooks','session_start.py');sys.argv=[p,'--format','claude-codex'];runpy.run_path(p,run_name='__main__')\" || python -B -c \"import os,runpy,sys;r=os.environ.get('CLAUDE_PLUGIN_ROOT') or os.environ.get('CODEX_PLUGIN_ROOT') or os.environ.get('PLUGIN_ROOT') or '.';p=os.path.join(r,'hooks','session_start.py');sys.argv=[p,'--format','claude-codex'];runpy.run_path(p,run_name='__main__')\"",
+            "command": "python3 -B -c \"import os,runpy,sys;r=os.environ.get('CLAUDE_PLUGIN_ROOT') or os.environ.get('CODEX_PLUGIN_ROOT') or os.environ.get('PLUGIN_ROOT') or '';p=os.path.join(r,'hooks','session_start.py') if r else '';ok=bool(p and os.path.isfile(p));not ok and (sys.stdout.write('{}'),sys.exit(0));sys.argv=[p,'--format','claude-codex'];runpy.run_path(p,run_name='__main__')\" || python -B -c \"import os,runpy,sys;r=os.environ.get('CLAUDE_PLUGIN_ROOT') or os.environ.get('CODEX_PLUGIN_ROOT') or os.environ.get('PLUGIN_ROOT') or '';p=os.path.join(r,'hooks','session_start.py') if r else '';ok=bool(p and os.path.isfile(p));not ok and (sys.stdout.write('{}'),sys.exit(0));sys.argv=[p,'--format','claude-codex'];runpy.run_path(p,run_name='__main__')\"",
             "timeout": 10,
             "statusMessage": "Checking .agent-archive/ active tasks..."
           }

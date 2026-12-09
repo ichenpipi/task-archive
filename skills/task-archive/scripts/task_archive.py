@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import string
 import sys
+import tempfile
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -169,8 +172,11 @@ FENCE_CLOSE_PATTERN = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 
 # Regex detecting standard UUID session IDs for Antigravity deep links
 UUID_PATTERN = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
 )
+
+# Regex enforcing strict YYYY-MM-DD dates consistently across Python 3.8 and 3.11+
+STRICT_ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 
 # Regex detecting HTTP/HTTPS URLs so URL path segments like /tmp/ do not trigger local temp-path warnings
 HTTP_URL_PATTERN = re.compile(r"https?://[^\s)>\"']+", re.IGNORECASE)
@@ -279,6 +285,7 @@ LOCALES: dict[str, dict[str, Any]] = {
         "warn_temp_path": "Temporary directory path detected; collect durable evidence into evidence/ using relative links.",
         "warn_file_uri": "file:// absolute URI detected; if this points to verification evidence, move it into evidence/ with a relative link.",
         "warn_broken_rel": "Relative link target does not exist.",
+        "warn_backslash_rel": "Relative link uses backslashes; use forward slashes (/) for cross-platform Markdown compatibility.",
         "warn_abs_path": "Local absolute path detected; collect durable reports or screenshots into evidence/ using relative links.",
         "search_filename_hit": "Filename match: {path}",
         "search_label_module": "Module",
@@ -291,13 +298,18 @@ LOCALES: dict[str, dict[str, Any]] = {
         "doctor_date_order": "meta.json created_at ({created_at}) is later than updated_at ({updated_at}).",
         "doctor_invalid_field": "meta.json field `{field}` has invalid type or value.",
         "doctor_invalid_session": "meta.json session #{index} has missing session_id or unsupported status `{status}`.",
+        "doctor_invalid_session_date": "meta.json session #{index} has invalid or reversed dates (started_at={started_at}, updated_at={updated_at}).",
+        "doctor_missing_task_doc": "Missing required {task_doc} file.",
+        "doctor_missing_header_anchors": "{task_doc} is missing paired metadata header anchors.",
+        "doctor_invalid_task_dir": "Invalid task directory: {error}",
         "rules_line_1": "- Before debugging, refactoring, designing, or reviewing a module, check `{root}/INDEX.md` (or use the `task-archive` skill to search prior tasks) if `{root}/` exists, and verify notes against live code.",
-        "rules_line_2": "- For multi-session, multi-stage, or review-heavy work, use the `task-archive` skill to save plans, decisions, and verification results at each milestone.",
+        "rules_line_2": "- For multi-session, multi-stage, `/plan`, review-heavy work (including plans or walkthroughs written to client artifacts), or quick edits that snowball into multi-round changes, use the `task-archive` skill to save plans, decisions, and verification results to `{root}/` at each milestone.",
         "hook_header": "[task-archive] Archive detected at `{root_name}/` ({active} active/draft/blocked, {done} done, {closed} abandoned/archived).",
         "hook_open_tasks_heading": "Open tasks (active/draft/blocked):",
         "hook_updated_prefix": "updated {date}",
         "hook_more_tasks": "- ({remaining} more in `{root_name}/INDEX.md`)",
-        "hook_footer": "Before debugging, editing, or reviewing a related module, check `{root_name}/INDEX.md` or use the `task-archive` skill to search prior notes; update the task archive at each milestone.",
+        "hook_malformed_notice": "Malformed task directories ({count}): {dirs} (run `task_archive.py doctor` to inspect).",
+        "hook_footer": "Before debugging, editing, or reviewing a related module, check `{root_name}/INDEX.md` or use the `task-archive` skill to search prior notes; create or update a task archive at each milestone for `/plan`, multi-stage, or review-heavy work.",
     },
 }
 
@@ -314,7 +326,7 @@ class LinkIssue:
     # 1-based line number containing the risk
     line_no: int
 
-    # Risk category (temp_path / broken_relative / external_absolute)
+    # Risk category (temp_path / broken_relative / backslash_relative / external_absolute / unreadable_doc)
     kind: str
 
     # Raw matched path or link destination
@@ -365,7 +377,7 @@ class DoctorFinding:
     Represents a single diagnostic finding emitted by the doctor subcommand.
     """
 
-    # Finding category (malformed_meta / link_issue / stale_task / lingering_session)
+    # Finding category (invalid_config / malformed_meta / malformed_doc / link_issue / stale_task / lingering_session)
     category: str
 
     # Task directory name or identifier
@@ -479,14 +491,13 @@ def load_archive_config(archive_root: Path) -> dict[str, Any]:
 
 def write_utf8_lf(file_path: Path, content: str) -> None:
     """
-    Writes UTF-8 text using LF line endings in a way compatible with Python 3.8+.
+    Atomically writes UTF-8 text using LF line endings in a way compatible with Python 3.8+.
 
     :param file_path: Destination file path
     :param content: Text content to write
     """
 
-    with file_path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
+    write_utf8_with_newline(file_path, content, "\n", bom=False)
 
 
 def detect_file_newline(file_path: Path) -> str:
@@ -528,7 +539,10 @@ def write_utf8_with_newline(
     bom: bool = False,
 ) -> None:
     """
-    Writes UTF-8 text using a specified line ending style (LF or CRLF) and optional BOM.
+    Atomically writes UTF-8 text using a specified line ending style (LF or CRLF) and optional BOM.
+
+    Writes to a sibling temporary file and replaces the destination via os.replace so interrupted
+    writes do not leave truncated or zero-byte archive documents on disk.
 
     :param file_path: Destination file path
     :param content: Normalized LF text content to write
@@ -538,8 +552,43 @@ def write_utf8_with_newline(
 
     normalized = content.replace("\r\n", "\n")
     encoding = "utf-8-sig" if bom else "utf-8"
-    with file_path.open("w", encoding=encoding, newline=newline) as handle:
-        handle.write(normalized)
+    tmp_path: Path | None = None
+    target_mode: int | None = None
+    if os.name != "nt":
+        try:
+            target_mode = file_path.stat().st_mode & 0o7777
+        except OSError:
+            current_umask = os.umask(0o022)
+            os.umask(current_umask)
+            target_mode = 0o666 & ~current_umask
+
+    # Write into a sibling temp file and swap atomically to avoid partial files on abrupt exit
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            newline=newline,
+            dir=str(file_path.parent),
+            prefix=f".{file_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(normalized)
+            handle.flush()
+
+        if target_mode is not None:
+            os.chmod(tmp_path, target_mode)
+
+        os.replace(tmp_path, file_path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+        raise
 
 
 def encode_markdown_link_path(rel_posix: str) -> str:
@@ -567,6 +616,29 @@ def save_archive_config(archive_root: Path, config: dict[str, Any]) -> None:
     write_utf8_lf(config_path, serialized)
 
 
+def validate_cli_lang(cli_lang: str | None) -> str:
+    """
+    Validates and normalizes an explicit CLI --lang option.
+
+    Returns an empty string when cli_lang is omitted or whitespace-only, and raises ValueError
+    when a non-empty value contains invalid characters.
+
+    :param cli_lang: Raw --lang argument value
+    :returns: Normalized canonical language code, or empty string when omitted
+    """
+
+    if cli_lang is None or not cli_lang.strip():
+        return ""
+
+    normalized = normalize_lang_code(cli_lang)
+    if not normalized:
+        raise ValueError(
+            f"Invalid --lang value: {cli_lang!r}. Use letters, digits, and hyphens (for example en, zh, zh-TW, ja)."
+        )
+
+    return normalized
+
+
 def resolve_effective_lang(
     archive_root: Path,
     cli_lang: str | None = None,
@@ -581,7 +653,7 @@ def resolve_effective_lang(
     :returns: Canonical language code
     """
 
-    normalized_cli = normalize_lang_code(cli_lang)
+    normalized_cli = validate_cli_lang(cli_lang)
     if normalized_cli:
         return normalized_cli
 
@@ -619,13 +691,45 @@ def resolve_effective_stale_days(archive_root: Path, cli_stale_days: int | None)
 
     config = load_archive_config(archive_root)
     cfg_stale = config.get("stale_days", DEFAULT_STALE_DAYS)
-    if isinstance(cfg_stale, int) and not isinstance(cfg_stale, bool):
-        if cfg_stale < 0:
-            raise ValueError(f"config.json stale_days must be non-negative, got {cfg_stale}.")
-
+    if isinstance(cfg_stale, int) and not isinstance(cfg_stale, bool) and cfg_stale >= 0:
         return cfg_stale
 
     return DEFAULT_STALE_DAYS
+
+
+def validate_locale_override_template(
+    base_template: str,
+    candidate: str,
+    formatter: string.Formatter | None = None,
+) -> bool:
+    """
+    Validates that a candidate localized template introduces no unknown fields, format specs, or conversions.
+
+    :param base_template: Canonical English template string from LOCALES["en"]
+    :param candidate: Candidate localized override string
+    :param formatter: Optional reusable string.Formatter instance
+    :returns: True when candidate is safe to format with the base template's keyword arguments
+    """
+
+    fmt = formatter or string.Formatter()
+    base_fields = {
+        fname
+        for _, fname, _, _ in fmt.parse(base_template)
+        if fname is not None
+    }
+    try:
+        parsed_override = list(fmt.parse(candidate))
+    except ValueError:
+        return False
+
+    for _, fname, format_spec, conversion in parsed_override:
+        if fname is None:
+            continue
+
+        if fname not in base_fields or format_spec != "" or conversion is not None:
+            return False
+
+    return True
 
 
 def merge_locale_overlay(
@@ -649,7 +753,7 @@ def merge_locale_overlay(
         if key in ("task_status", "session_status"):
             if isinstance(value, dict):
                 for status_k, status_v in value.items():
-                    if isinstance(status_k, str) and isinstance(status_v, str):
+                    if isinstance(status_k, str) and isinstance(status_v, str) and status_k in base[key]:
                         merged[key][status_k] = status_v
         elif key in ("index_headers", "sessions_headers"):
             if (
@@ -659,22 +763,8 @@ def merge_locale_overlay(
             ):
                 merged[key] = tuple(value)
         elif key in base and isinstance(base[key], str) and isinstance(value, str):
-            # Reject custom format templates that introduce unknown placeholders or broken braces
-            base_fields = {
-                fname
-                for _, fname, _, _ in formatter.parse(base[key])
-                if fname is not None
-            }
-            try:
-                override_fields = {
-                    fname
-                    for _, fname, _, _ in formatter.parse(value)
-                    if fname is not None
-                }
-            except ValueError:
-                continue
-
-            if override_fields.issubset(base_fields):
+            # Reject custom templates that introduce unknown fields, format specs, or conversions
+            if validate_locale_override_template(base[key], value, formatter=formatter):
                 merged[key] = value
 
 
@@ -753,6 +843,26 @@ def get_locale_strings(archive_root: Path, lang: str) -> dict[str, Any]:
     return merged
 
 
+def parse_strict_iso_date(raw_value: Any) -> date:
+    """
+    Parses a strict YYYY-MM-DD calendar date consistently across Python 3.8 through 3.13+.
+
+    Rejects compact YYYYMMDD or ISO week dates accepted by Python 3.11+ date.fromisoformat().
+
+    :param raw_value: Candidate date value
+    :returns: Parsed date object
+    """
+
+    if not isinstance(raw_value, str):
+        raise ValueError(f"Expected YYYY-MM-DD date string, got {type(raw_value).__name__}.")
+
+    cleaned = raw_value.strip()
+    if STRICT_ISO_DATE_PATTERN.match(cleaned) is None:
+        raise ValueError(f"Invalid YYYY-MM-DD date format: {raw_value!r}")
+
+    return date.fromisoformat(cleaned)
+
+
 def parse_iso_date(raw_date: str | None) -> str:
     """
     Validates and returns a YYYY-MM-DD date string.
@@ -764,7 +874,7 @@ def parse_iso_date(raw_date: str | None) -> str:
     if raw_date is None or raw_date.strip() == "":
         return date.today().isoformat()
 
-    parsed = datetime.strptime(raw_date.strip(), "%Y-%m-%d").date()
+    parsed = parse_strict_iso_date(raw_date)
     return parsed.isoformat()
 
 
@@ -817,7 +927,7 @@ def parse_multi_values(items: list[str] | None) -> list[str]:
 
     for entry in items:
         for token in entry.split(","):
-            value = token.strip()
+            value = collapse_single_line(token)
             if value and value not in seen:
                 seen.add(value)
                 result.append(value)
@@ -829,6 +939,9 @@ def normalize_refs(raw_refs: Any) -> list[str]:
     """
     Normalizes task references into a flat unique string list.
 
+    Ignores None, booleans, and nested container entries so malformed metadata cannot inject
+    literal "None" or serialized dict/list noise.
+
     :param raw_refs: Raw refs field loaded from meta.json (list or legacy mapping)
     :returns: Deduplicated list of reference strings such as PR#42 or JIRA-123
     """
@@ -838,7 +951,10 @@ def normalize_refs(raw_refs: Any) -> list[str]:
 
     if isinstance(raw_refs, list):
         for item in raw_refs:
-            text = str(item).strip()
+            if item is None or isinstance(item, (bool, dict, list)):
+                continue
+
+            text = collapse_single_line(str(item))
             if text and text not in seen:
                 seen.add(text)
                 normalized.append(text)
@@ -848,9 +964,12 @@ def normalize_refs(raw_refs: Any) -> list[str]:
             if not isinstance(values, list):
                 continue
 
-            prefix_upper = str(prefix).strip().upper()
+            prefix_upper = collapse_single_line(str(prefix)).upper()
             for item in values:
-                text = str(item).strip()
+                if item is None or isinstance(item, (bool, dict, list)):
+                    continue
+
+                text = collapse_single_line(str(item))
                 if not text:
                     continue
 
@@ -894,14 +1013,14 @@ def collapse_single_line(text: str) -> str:
 
 def escape_markdown_cell(text: str) -> str:
     """
-    Escapes line breaks and pipe characters for safe Markdown table cells.
+    Escapes line breaks, trailing backslashes before pipes, and pipe characters for GFM table cells.
 
     :param text: Raw cell text
     :returns: Single-line escaped cell text
     """
 
     collapsed = collapse_single_line(text)
-    return collapsed.replace("|", "\\|")
+    return re.sub(r"(\\*)\|", lambda match: (match.group(1) * 2) + r"\|", collapsed)
 
 
 def escape_markdown_link_label(label: str) -> str:
@@ -1035,7 +1154,21 @@ def load_meta(task_dir: Path) -> dict[str, Any]:
         raise ValueError(f"Unsupported task status '{data['status']}' in {meta_path}")
 
     data["refs"] = normalize_refs(data.get("refs"))
-    if not isinstance(data.get("tags"), list):
+    raw_tags = data.get("tags")
+    if isinstance(raw_tags, list):
+        clean_tags: list[str] = []
+        seen_tags: set[str] = set()
+        for item in raw_tags:
+            if item is None or isinstance(item, (bool, dict, list)):
+                continue
+
+            tag_text = collapse_single_line(str(item))
+            if tag_text and tag_text not in seen_tags:
+                seen_tags.add(tag_text)
+                clean_tags.append(tag_text)
+
+        data["tags"] = clean_tags
+    else:
         data["tags"] = []
 
     raw_sessions = data.get("sessions")
@@ -1098,6 +1231,65 @@ def build_task_header_block(meta: dict[str, Any], loc: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def find_marker_span(
+    text: str,
+    marker: str,
+    start_pos: int = 0,
+    skip_fences: bool = False,
+) -> tuple[int, int] | None:
+    """
+    Locates a standalone HTML comment marker line in text starting at or after start_pos.
+
+    Matches only lines containing optional horizontal whitespace around marker so inline marker
+    text inside summaries or table cells cannot hijack anchor replacement.
+
+    :param text: Full document text
+    :param marker: Exact HTML comment marker string
+    :param start_pos: Character offset at which to begin searching
+    :param skip_fences: When True, ignores marker lines appearing inside fenced code blocks
+    :returns: Tuple of (line_start_offset, marker_end_offset_excluding_newline), or None
+    """
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    offset = 0
+
+    for raw_line in text.splitlines(keepends=True):
+        line_len = len(raw_line)
+        content = raw_line.rstrip("\r\n")
+        line_start = offset
+        offset += line_len
+
+        if skip_fences:
+            if not in_fence:
+                open_match = FENCE_OPEN_PATTERN.match(content)
+                if open_match is not None:
+                    fence_marker = open_match.group(1) or open_match.group(2)
+                    in_fence = True
+                    fence_char = fence_marker[0]
+                    fence_len = len(fence_marker)
+                    continue
+            else:
+                close_match = FENCE_CLOSE_PATTERN.match(content)
+                if close_match is not None:
+                    fence_marker = close_match.group(1)
+                    if fence_marker[0] == fence_char and len(fence_marker) >= fence_len:
+                        in_fence = False
+                        fence_char = ""
+                        fence_len = 0
+
+                continue
+
+        if line_start < start_pos:
+            continue
+
+        if content.strip() == marker:
+            return (line_start, line_start + len(content))
+
+    return None
+
+
 def sync_task_header(task_dir: Path, meta: dict[str, Any], loc: dict[str, Any]) -> bool:
     """
     Refreshes the anchored metadata header inside TASK.md without modifying body sections.
@@ -1115,16 +1307,20 @@ def sync_task_header(task_dir: Path, meta: dict[str, Any], loc: dict[str, Any]) 
     existing_newline = detect_file_newline(task_md_path)
     existing_bom = detect_file_bom(task_md_path)
     existing = task_md_path.read_text(encoding="utf-8-sig")
-    start_idx = existing.find(TASK_HEADER_START)
-    end_idx = existing.find(TASK_HEADER_END, start_idx + len(TASK_HEADER_START)) if start_idx != -1 else -1
-    if start_idx == -1 or end_idx == -1:
+    start_span = find_marker_span(existing, TASK_HEADER_START, skip_fences=True)
+    end_span = (
+        find_marker_span(existing, TASK_HEADER_END, start_pos=start_span[1], skip_fences=True)
+        if start_span is not None
+        else None
+    )
+    if start_span is None or end_span is None:
         return False
 
     new_block = build_task_header_block(meta, loc)
     updated = (
-        existing[:start_idx]
+        existing[: start_span[0]]
         + new_block
-        + existing[end_idx + len(TASK_HEADER_END) :]
+        + existing[end_span[1] :]
     )
     if updated != existing:
         write_utf8_with_newline(task_md_path, updated, existing_newline, bom=existing_bom)
@@ -1142,7 +1338,7 @@ def build_task_markdown(meta: dict[str, Any], loc: dict[str, Any]) -> str:
     """
 
     title = collapse_single_line(str(meta["title"]))
-    summary_text = (meta.get("summary") or loc["task_default_summary"]).strip()
+    summary_text = collapse_single_line(str(meta.get("summary") or "")) or loc["task_default_summary"]
     tbd = loc["tbd"]
     none_text = loc["none"]
 
@@ -1296,11 +1492,12 @@ def format_session_id_cell(agent: str, session_id: str) -> str:
     :returns: Formatted Markdown table cell
     """
 
-    safe_id = escape_markdown_cell(session_id)
+    clean_id = collapse_single_line(session_id)
+    safe_id = escape_markdown_cell(clean_id)
     is_agy = "antigravity" in agent.lower() or agent.lower() == "agy"
-    if is_agy and UUID_PATTERN.match(session_id):
-        short_id = session_id[:8]
-        return f"[`{short_id}`](conversation://{session_id})"
+    if is_agy and UUID_PATTERN.match(clean_id):
+        short_id = clean_id[:8]
+        return f"[`{short_id}`](conversation://{clean_id})"
 
     # Choose a backtick fence strictly longer than any run inside safe_id per CommonMark
     backtick_runs = re.findall(r"`+", safe_id)
@@ -1310,6 +1507,35 @@ def format_session_id_cell(agent: str, session_id: str) -> str:
         return f"{fence} {safe_id} {fence}"
 
     return f"{fence}{safe_id}{fence}"
+
+
+def resolve_monotonic_date(candidate_date: str, *existing_dates: Any) -> str:
+    """
+    Returns the latest valid ISO date among candidate_date and any existing date strings.
+
+    Prevents historical backfills from rewinding session updated_at timestamps earlier than
+    their started_at or previous updated_at values.
+
+    :param candidate_date: Validated ISO date string for the current operation
+    :param existing_dates: Optional existing date values from metadata
+    :returns: Monotonic ISO date string
+    """
+
+    best_dt = parse_strict_iso_date(candidate_date)
+    for raw_val in existing_dates:
+        text = str(raw_val or "").strip()
+        if not text:
+            continue
+
+        try:
+            parsed = parse_strict_iso_date(text)
+        except ValueError:
+            continue
+
+        if parsed > best_dt:
+            best_dt = parsed
+
+    return best_dt.isoformat()
 
 
 def upsert_session_record(
@@ -1334,12 +1560,14 @@ def upsert_session_record(
     :returns: Tuple of (action: "added" | "updated", resolved_session_id)
     """
 
-    resolved_agent = agent.strip() or "Unknown"
-    if session_id and session_id.strip():
-        target_session_id = session_id.strip()
+    resolved_agent = collapse_single_line(agent) or "Unknown"
+    clean_session_id = collapse_single_line(session_id or "")
+    if clean_session_id:
+        target_session_id = clean_session_id
     else:
         target_session_id = generate_session_id(resolved_agent, current_date)
 
+    clean_summary = collapse_single_line(summary)
     sessions: list[dict[str, Any]] = meta["sessions"]
     if supersede_active:
         for entry in sessions:
@@ -1349,7 +1577,11 @@ def upsert_session_record(
             )
             if is_other_active:
                 entry["status"] = "superseded"
-                entry["updated_at"] = current_date
+                entry["updated_at"] = resolve_monotonic_date(
+                    current_date,
+                    entry.get("started_at"),
+                    entry.get("updated_at"),
+                )
 
     existing_entry: dict[str, Any] | None = None
     for entry in sessions:
@@ -1362,8 +1594,12 @@ def upsert_session_record(
             existing_entry["agent"] = resolved_agent
 
         existing_entry["status"] = status
-        existing_entry["updated_at"] = current_date
-        existing_entry["summary"] = summary.strip()
+        existing_entry["updated_at"] = resolve_monotonic_date(
+            current_date,
+            existing_entry.get("started_at"),
+            existing_entry.get("updated_at"),
+        )
+        existing_entry["summary"] = clean_summary
         return ("updated", target_session_id)
 
     sessions.append({
@@ -1372,7 +1608,7 @@ def upsert_session_record(
         "status": status,
         "started_at": current_date,
         "updated_at": current_date,
-        "summary": summary.strip(),
+        "summary": clean_summary,
     })
     return ("added", target_session_id)
 
@@ -1394,27 +1630,43 @@ def render_sessions_markdown(
     existing_newline = detect_file_newline(sessions_path)
     existing_bom = detect_file_bom(sessions_path)
 
-    # Preserve any hand-written content below the matched table end marker
+    # Preserve any hand-written content below the matched standalone table end marker line
     preserved_tail = ""
     if sessions_path.is_file():
         existing_text = sessions_path.read_text(encoding="utf-8-sig")
-        start_index = existing_text.find(SESSIONS_TABLE_START)
-        if start_index != -1:
-            marker_index = existing_text.find(
+        start_span = find_marker_span(existing_text, SESSIONS_TABLE_START, skip_fences=True)
+        if start_span is not None:
+            end_span = find_marker_span(
+                existing_text,
                 SESSIONS_TABLE_END,
-                start_index + len(SESSIONS_TABLE_START),
+                start_pos=start_span[1],
+                skip_fences=True,
             )
         else:
-            marker_index = existing_text.rfind(SESSIONS_TABLE_END)
+            # Fall back to the last standalone end marker when the start marker was deleted manually
+            end_span = None
+            search_from = 0
+            while True:
+                next_span = find_marker_span(
+                    existing_text,
+                    SESSIONS_TABLE_END,
+                    start_pos=search_from,
+                    skip_fences=True,
+                )
+                if next_span is None:
+                    break
 
-        if marker_index != -1:
-            preserved_tail = existing_text[marker_index + len(SESSIONS_TABLE_END) :]
+                end_span = next_span
+                search_from = next_span[1] + 1
+
+        if end_span is not None:
+            preserved_tail = existing_text[end_span[1] :]
 
     intro = loc["sessions_intro"].format(
         task_link=loc["link_task"],
         task_doc=TASK_DOC_NAME,
     )
-    headers = loc["sessions_headers"]
+    headers = tuple(escape_markdown_cell(str(col)) for col in loc["sessions_headers"])
     title_text = collapse_single_line(str(meta["title"]))
     table_lines = [
         f"# {title_text} - {loc['sessions_title_suffix']}",
@@ -1428,7 +1680,8 @@ def render_sessions_markdown(
 
     sessions = meta.get("sessions", [])
     if not sessions:
-        table_lines.append(f"| - | - | - | - | - | {loc['sessions_empty']} |")
+        empty_sessions_text = escape_markdown_cell(str(loc["sessions_empty"]))
+        table_lines.append(f"| - | - | - | - | - | {empty_sessions_text} |")
     else:
         for entry in sessions:
             updated_at = escape_markdown_cell(str(entry.get("updated_at", "-")))
@@ -1453,6 +1706,64 @@ def render_sessions_markdown(
     write_utf8_with_newline(sessions_path, content, existing_newline, bom=existing_bom)
 
 
+def copy_file_atomic_writable(
+    source_path: Path,
+    dest_path: Path,
+    replace_case_entry: Path | None = None,
+) -> None:
+    """
+    Atomically copies source_path to dest_path while ensuring the archived copy is owner-writable.
+
+    Strips read-only protection on the destination and replaced case-variant entry so future
+    --overwrite calls or archive cleanups never fail with PermissionError on Windows or POSIX.
+
+    :param source_path: Source file path
+    :param dest_path: Final destination file path
+    :param replace_case_entry: Optional existing case-variant file to remove before replacing
+    """
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=str(dest_path.parent),
+            prefix=f".{dest_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+
+        shutil.copyfile(source_path, tmp_path)
+        src_stat = source_path.stat()
+        os.utime(tmp_path, (src_stat.st_atime, src_stat.st_mtime))
+        os.chmod(tmp_path, (src_stat.st_mode & 0o777) | stat.S_IWUSR)
+
+        if replace_case_entry is not None and replace_case_entry.exists():
+            try:
+                os.chmod(replace_case_entry, (replace_case_entry.stat().st_mode & 0o777) | stat.S_IWUSR)
+            except OSError:
+                pass
+
+            replace_case_entry.unlink()
+
+        if dest_path.exists():
+            try:
+                os.chmod(dest_path, (dest_path.stat().st_mode & 0o777) | stat.S_IWUSR)
+            except OSError:
+                pass
+
+        os.replace(tmp_path, dest_path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+        raise
+
+
 def collect_evidence_files(
     task_dir: Path,
     raw_sources: list[str],
@@ -1475,9 +1786,14 @@ def collect_evidence_files(
     if custom_name is not None and len(sources) > 1:
         raise ValueError("Cannot use --name when collecting multiple files.")
 
-    # Pre-validate every source, destination, and intra-batch collision before mutating disk
-    copy_plan: list[tuple[Path, Path, bool, str, str]] = []
-    planned_by_dest: dict[Path, tuple[Path, str]] = {}
+    resolved_task_dir = task_dir.resolve()
+    evidence_dir = resolved_task_dir / EVIDENCE_DIR_NAME
+    if evidence_dir.is_symlink():
+        raise ValueError(f"Evidence directory cannot be a symbolic link: {evidence_dir}")
+
+    # Pre-validate every source, destination, symlink guard, and case-insensitive collision before mutating disk
+    ordered_keys: list[tuple[Path, str]] = []
+    final_by_key: dict[tuple[Path, str], tuple[Path, Path, Path, bool, str, str]] = {}
     for source_path in sources:
         if not source_path.is_file():
             raise FileNotFoundError(f"Source file does not exist: {source_path}")
@@ -1498,45 +1814,109 @@ def collect_evidence_files(
             target_name = validate_safe_single_segment(source_path.name, "source filename")
 
         source_hash = compute_file_sha256(source_path)
-        bucket_dir = (task_dir / EVIDENCE_DIR_NAME / subdir_name).resolve()
-        dest_path = (bucket_dir / target_name).resolve()
-        if dest_path.parent != bucket_dir:
+        expected_bucket = evidence_dir / subdir_name
+        if expected_bucket.is_symlink():
+            raise ValueError(f"Evidence bucket directory cannot be a symbolic link: {expected_bucket}")
+
+        if expected_bucket.exists() and not expected_bucket.is_dir():
+            raise ValueError(f"Evidence bucket path exists and is not a directory: {expected_bucket}")
+
+        if expected_bucket.resolve() != expected_bucket:
+            raise ValueError(f"Evidence bucket escapes task directory: {expected_bucket}")
+
+        dest_path = expected_bucket / target_name
+        if dest_path.is_symlink():
+            raise ValueError(f"Destination file cannot be a symbolic link: {dest_path}")
+
+        if dest_path.resolve() != dest_path:
             raise ValueError(f"Invalid target filename escapes evidence directory: {target_name}")
 
-        # Guard against two different files in the same command targeting the same destination
-        if dest_path in planned_by_dest:
-            _, prev_hash = planned_by_dest[dest_path]
-            if prev_hash != source_hash and not overwrite:
+        dest_key = (expected_bucket, target_name.casefold())
+
+        # Guard against two files in the same command colliding (including case-only differences across OSes)
+        if dest_key in final_by_key:
+            _, _, _, _, prev_name, prev_hash = final_by_key[dest_key]
+            if (prev_hash != source_hash or prev_name != target_name) and not overwrite:
                 raise ValueError(
-                    f"Multiple source files with different content map to the same destination; "
+                    f"Multiple source files map to the same destination (case-insensitively); "
                     f"collect separately with --name or pass --overwrite: {dest_path}"
                 )
+        else:
+            ordered_keys.append(dest_key)
 
-        if dest_path.exists():
-            if not dest_path.is_file():
-                raise ValueError(f"Destination path exists and is not a regular file: {dest_path}")
+        # Last writer wins when --overwrite resolves an intra-batch collision cleanly
+        final_by_key[dest_key] = (source_path, expected_bucket, dest_path, is_image, target_name, source_hash)
 
-            same_content = source_hash == compute_file_sha256(dest_path)
-            if not same_content and not overwrite:
+    # Resolve final disk action per unique destination key before mutating disk
+    copy_plan: list[tuple[str, Path, Path, Path | None, bool, str]] = []
+    for dest_key in ordered_keys:
+        source_path, expected_bucket, dest_path, is_image, target_name, source_hash = final_by_key[dest_key]
+
+        existing_matches: list[Path] = []
+        if expected_bucket.is_dir():
+            for entry in sorted(expected_bucket.iterdir(), key=lambda p: p.name):
+                if entry.name.casefold() == target_name.casefold():
+                    existing_matches.append(entry)
+
+        if len(existing_matches) > 1:
+            names_text = ", ".join(entry.name for entry in existing_matches)
+            raise ValueError(
+                f"Multiple existing files differ only by letter case ({names_text}); "
+                f"clean up duplicates manually before collecting {target_name}."
+            )
+
+        existing_disk_entry: Path | None = existing_matches[0] if existing_matches else None
+
+        action = "copy"
+        if existing_disk_entry is not None:
+            if existing_disk_entry.is_symlink():
+                raise ValueError(f"Destination file cannot be a symbolic link: {existing_disk_entry}")
+
+            if not existing_disk_entry.is_file():
+                raise ValueError(f"Destination path exists and is not a regular file: {existing_disk_entry}")
+
+            is_same_file = os.path.samefile(source_path, existing_disk_entry)
+            same_name = existing_disk_entry.name == target_name
+            same_content = is_same_file or (source_hash == compute_file_sha256(existing_disk_entry))
+            if not same_name:
+                if not overwrite:
+                    raise ValueError(
+                        f"Destination file exists with different letter case ({existing_disk_entry.name}); "
+                        f"pass --name or --overwrite: {dest_path}"
+                    )
+
+                action = "rename_in_place" if is_same_file else "replace_case"
+            elif same_content:
+                action = "noop"
+            elif not overwrite:
                 raise ValueError(
                     f"Destination file exists with different content; pass --name or --overwrite: {dest_path}"
                 )
 
-        planned_by_dest[dest_path] = (source_path, source_hash)
-        copy_plan.append((source_path, dest_path, is_image, target_name, source_hash))
+        copy_plan.append((action, source_path, dest_path, existing_disk_entry, is_image, target_name))
 
     collected_links: list[str] = []
-    emitted_dests: set[Path] = set()
-    for source_path, dest_path, is_image, target_name, source_hash in copy_plan:
+    for action, source_path, dest_path, existing_disk_entry, is_image, target_name in copy_plan:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        if not dest_path.exists() or source_hash != compute_file_sha256(dest_path):
-            shutil.copy2(source_path, dest_path)
+        if action == "rename_in_place":
+            assert existing_disk_entry is not None
+            # Two-step rename safely changes letter case on both case-insensitive and case-sensitive filesystems
+            tmp_rename = dest_path.parent / f".{target_name}.{secrets.token_hex(4)}.rename.tmp"
+            existing_disk_entry.rename(tmp_rename)
+            try:
+                tmp_rename.rename(dest_path)
+            except BaseException:
+                if tmp_rename.exists() and not existing_disk_entry.exists():
+                    tmp_rename.rename(existing_disk_entry)
 
-        if dest_path in emitted_dests:
-            continue
+                raise
+        elif action == "replace_case":
+            assert existing_disk_entry is not None
+            copy_file_atomic_writable(source_path, dest_path, replace_case_entry=existing_disk_entry)
+        elif action == "copy":
+            copy_file_atomic_writable(source_path, dest_path)
 
-        emitted_dests.add(dest_path)
-        rel_posix = dest_path.relative_to(task_dir).as_posix()
+        rel_posix = dest_path.relative_to(resolved_task_dir).as_posix()
         encoded_rel = encode_markdown_link_path(rel_posix)
         safe_label = escape_markdown_link_label(target_name)
         if is_image:
@@ -1562,7 +1942,11 @@ def close_active_sessions(meta: dict[str, Any], target_task_status: str, current
     for entry in meta["sessions"]:
         if entry.get("status") == "active":
             entry["status"] = target_session_status
-            entry["updated_at"] = current_date
+            entry["updated_at"] = resolve_monotonic_date(
+                current_date,
+                entry.get("started_at"),
+                entry.get("updated_at"),
+            )
             changed = True
 
     return changed
@@ -1574,12 +1958,49 @@ def close_active_sessions(meta: dict[str, Any], target_task_status: str, current
 # region Link Health Checks and Index Rendering
 
 
+def find_inline_code_end(line: str, start: int) -> int:
+    """
+    Finds the index immediately after a CommonMark inline code span starting at start.
+
+    If no matching closing backtick run of identical length exists on the line,
+    skips only the opening backtick run so subsequent text is still scanned.
+
+    :param line: Single line of Markdown text
+    :param start: Index of the first backtick character
+    :returns: Next index to continue scanning
+    """
+
+    length = len(line)
+    tick_end = start
+    while tick_end < length and line[tick_end] == "`":
+        tick_end += 1
+
+    tick_len = tick_end - start
+    pos = tick_end
+    while pos < length:
+        if line[pos] != "`":
+            pos += 1
+            continue
+
+        run_end = pos
+        while run_end < length and line[run_end] == "`":
+            run_end += 1
+
+        if (run_end - pos) == tick_len:
+            return run_end
+
+        pos = run_end
+
+    return tick_end
+
+
 def iter_markdown_link_targets(line: str) -> list[str]:
     """
     Extracts raw destination segments from Markdown links and images on a single line.
 
-    Supports escaped brackets in link labels, angle-bracket destinations containing spaces
-    or parentheses, and balanced parentheses in unencoded destinations.
+    Skips inline code spans, supports escaped brackets in link labels, angle-bracket
+    destinations containing spaces or parentheses, balanced parentheses in unencoded
+    destinations, and quoted link titles containing unbalanced parentheses.
 
     :param line: Single line of Markdown text
     :returns: Ordered list of raw destination strings inside (...)
@@ -1591,6 +2012,11 @@ def iter_markdown_link_targets(line: str) -> list[str]:
     while idx < length:
         if line[idx] == "\\":
             idx += 2
+            continue
+
+        # Skip inline code spans so code expressions like handlers[k](arg) are not treated as links
+        if line[idx] == "`":
+            idx = find_inline_code_end(line, idx)
             continue
 
         if line[idx] != "[":
@@ -1606,6 +2032,10 @@ def iter_markdown_link_targets(line: str) -> list[str]:
                 pos += 2
                 continue
 
+            if ch == "`":
+                pos = find_inline_code_end(line, pos)
+                continue
+
             if ch == "[":
                 bracket_depth += 1
             elif ch == "]":
@@ -1617,32 +2047,85 @@ def iter_markdown_link_targets(line: str) -> list[str]:
             idx += 1
             continue
 
-        # Parse the link destination inside '(...)' supporting <...> and balanced parentheses
+        # Parse the link destination inside '(...)' supporting <...>, balanced parens, and quoted titles
         dest_start = pos + 1
         cur = dest_start
         while cur < length and line[cur].isspace():
             cur += 1
 
         if cur < length and line[cur] == "<":
-            close_angle = line.find(">", cur + 1)
-            if close_angle == -1:
+            close_angle = cur + 1
+            while close_angle < length:
+                if line[close_angle] == "\\":
+                    close_angle += 2
+                    continue
+
+                if line[close_angle] == ">":
+                    break
+
+                close_angle += 1
+
+            if close_angle >= length or line[close_angle] != ">":
                 idx = pos + 1
                 continue
 
-            close_paren = line.find(")", close_angle + 1)
-            if close_paren == -1:
+            # Advance past any optional quoted title after '>' to find the closing ')'
+            scan_end = close_angle + 1
+            title_quote = ""
+            while scan_end < length:
+                ch = line[scan_end]
+                if ch == "\\":
+                    scan_end += 2
+                    continue
+
+                if title_quote:
+                    if ch == title_quote:
+                        title_quote = ""
+                else:
+                    if ch in ('"', "'"):
+                        title_quote = ch
+                    elif ch == ")":
+                        break
+
+                scan_end += 1
+
+            if scan_end >= length or line[scan_end] != ")":
                 idx = pos + 1
                 continue
+
+            # Recursively scan link label for nested images such as [![alt](img.png)](url)
+            label_segment = line[idx + 1 : pos - 1]
+            if "[" in label_segment and "](" in label_segment:
+                targets.extend(iter_markdown_link_targets(label_segment))
 
             targets.append(line[cur : close_angle + 1])
-            idx = close_paren + 1
+            idx = scan_end + 1
             continue
 
         paren_depth = 1
+        in_title = False
+        title_quote = ""
         while cur < length and paren_depth > 0:
             ch = line[cur]
             if ch == "\\":
                 cur += 2
+                continue
+
+            if title_quote:
+                if ch == title_quote:
+                    title_quote = ""
+
+                cur += 1
+                continue
+
+            if in_title and ch in ('"', "'"):
+                title_quote = ch
+                cur += 1
+                continue
+
+            if not in_title and ch.isspace():
+                in_title = True
+                cur += 1
                 continue
 
             if ch == "(":
@@ -1658,10 +2141,30 @@ def iter_markdown_link_targets(line: str) -> list[str]:
             idx = pos + 1
             continue
 
+        # Recursively scan link label for nested images such as [![alt](img.png)](url)
+        label_segment = line[idx + 1 : pos - 1]
+        if "[" in label_segment and "](" in label_segment:
+            targets.extend(iter_markdown_link_targets(label_segment))
+
         targets.append(line[dest_start:cur])
         idx = cur + 1
 
     return targets
+
+
+def safe_relative_target_exists(task_dir: Path, rel_target: str) -> bool:
+    """
+    Safely checks whether a relative link target exists under task_dir without raising on OS errors.
+
+    :param task_dir: Task directory path
+    :param rel_target: Relative POSIX path string
+    :returns: True when the resolved path exists, False when missing or unreadable
+    """
+
+    try:
+        return (task_dir / rel_target).resolve().exists()
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def scan_task_link_issues(task_dir: Path, loc: dict[str, Any]) -> list[LinkIssue]:
@@ -1680,11 +2183,11 @@ def scan_task_link_issues(task_dir: Path, loc: dict[str, Any]) -> list[LinkIssue
 
     for doc_name in docs_to_scan:
         doc_path = task_dir / doc_name
-        if not doc_path.is_file():
+        if doc_path.is_symlink() or not doc_path.is_file():
             continue
 
         try:
-            lines = doc_path.read_text(encoding="utf-8").splitlines()
+            lines = doc_path.read_text(encoding="utf-8-sig").splitlines()
         except (UnicodeDecodeError, OSError) as exc:
             issues.append(
                 LinkIssue(
@@ -1742,8 +2245,8 @@ def scan_task_link_issues(task_dir: Path, loc: dict[str, Any]) -> list[LinkIssue
             # Validate Markdown link destinations (stripping optional link titles and decoding %XX)
             for raw_target_segment in iter_markdown_link_targets(line):
                 raw_target = raw_target_segment.strip()
-                if raw_target.startswith("<") and ">" in raw_target:
-                    dest_part = raw_target[1 : raw_target.index(">")].strip()
+                if raw_target.startswith("<") and raw_target.endswith(">"):
+                    dest_part = raw_target[1:-1].strip()
                 else:
                     dest_part = raw_target.split(None, 1)[0] if raw_target else ""
 
@@ -1753,22 +2256,25 @@ def scan_task_link_issues(task_dir: Path, loc: dict[str, Any]) -> list[LinkIssue
 
                 lower_target = clean_target.lower()
                 if lower_target.startswith("file://"):
-                    issues.append(
-                        LinkIssue(
-                            doc_name=doc_name,
-                            line_no=line_no,
-                            kind="external_absolute",
-                            target=clean_target,
-                            message=loc["warn_file_uri"],
+                    seen_abs.add(clean_target)
+                    seen_abs.add(dest_part)
+                    if TEMP_PATH_PATTERN.search(clean_target) is None:
+                        issues.append(
+                            LinkIssue(
+                                doc_name=doc_name,
+                                line_no=line_no,
+                                kind="external_absolute",
+                                target=clean_target,
+                                message=loc["warn_file_uri"],
+                            )
                         )
-                    )
                     continue
 
                 if lower_target.startswith("mailto:") or URI_SCHEME_PATTERN.match(clean_target):
                     continue
 
-                # Classify absolute local filesystem paths in Markdown links as external_absolute rather than broken_relative
-                if re.match(r"^[A-Za-z]:[/\\]", clean_target) or clean_target.startswith("/"):
+                # Classify absolute local, UNC (\\host\share), or root-relative (\path) links as external_absolute
+                if re.match(r"^[A-Za-z]:[/\\]", clean_target) or clean_target.startswith(("/", "\\")):
                     seen_abs.add(clean_target)
                     seen_abs.add(dest_part)
                     if TEMP_PATH_PATTERN.search(clean_target) is None:
@@ -1783,14 +2289,40 @@ def scan_task_link_issues(task_dir: Path, loc: dict[str, Any]) -> list[LinkIssue
                         )
                     continue
 
-                resolved_target = (task_dir / clean_target).resolve()
-                if not resolved_target.exists():
+                # Unescape CommonMark punctuation escapes (such as \( \) \> \<) before checking Windows backslashes
+                unescaped_target = re.sub(r"\\([()\[\]<>])", r"\1", clean_target)
+
+                # Flag backslash relative links because they break on POSIX Markdown renderers
+                if "\\" in unescaped_target:
+                    issues.append(
+                        LinkIssue(
+                            doc_name=doc_name,
+                            line_no=line_no,
+                            kind="backslash_relative",
+                            target=unescaped_target,
+                            message=loc["warn_backslash_rel"],
+                        )
+                    )
+                    normalized_rel = unescaped_target.replace("\\", "/")
+                    if not safe_relative_target_exists(task_dir, normalized_rel):
+                        issues.append(
+                            LinkIssue(
+                                doc_name=doc_name,
+                                line_no=line_no,
+                                kind="broken_relative",
+                                target=unescaped_target,
+                                message=loc["warn_broken_rel"],
+                            )
+                        )
+                    continue
+
+                if not safe_relative_target_exists(task_dir, unescaped_target):
                     issues.append(
                         LinkIssue(
                             doc_name=doc_name,
                             line_no=line_no,
                             kind="broken_relative",
-                            target=clean_target,
+                            target=unescaped_target,
                             message=loc["warn_broken_rel"],
                         )
                     )
@@ -1799,6 +2331,18 @@ def scan_task_link_issues(task_dir: Path, loc: dict[str, Any]) -> list[LinkIssue
             for pattern in (WINDOWS_ABS_PATH_PATTERN, UNIX_HOME_PATH_PATTERN):
                 for abs_match in pattern.finditer(line):
                     abs_target = abs_match.group(1)
+                    if pattern is UNIX_HOME_PATH_PATTERN:
+                        # Skip /Users/... segments that belong to a Windows drive path such as C:/Users/...
+                        match_start = abs_match.start(1)
+                        is_win_drive_suffix = (
+                            match_start >= 2 and
+                            line[match_start - 1] == ":" and
+                            line[match_start - 2].isalpha() and
+                            (match_start == 2 or not line[match_start - 3].isalnum())
+                        )
+                        if is_win_drive_suffix:
+                            continue
+
                     if abs_target in seen_abs:
                         continue
 
@@ -1847,10 +2391,10 @@ def format_index_row(
     updated_raw = collapse_single_line(str(meta.get("updated_at", "-"))) or "-"
     summary = escape_markdown_cell(str(meta.get("summary") or "-"))
 
-    # Highlight active tasks that have not been updated within stale_days
-    if status_key in STALE_CHECK_STATUSES:
+    # Highlight active tasks that have not been updated within stale_days (0 disables stale warnings)
+    if stale_days > 0 and status_key in STALE_CHECK_STATUSES:
         try:
-            updated_date = date.fromisoformat(updated_raw)
+            updated_date = parse_strict_iso_date(updated_raw)
             idle_days = (today_date - updated_date).days
             if idle_days >= stale_days:
                 status_label += loc["index_stale_suffix"].format(days=idle_days)
@@ -1889,7 +2433,7 @@ def render_index(
     effective_lang = resolve_effective_lang(archive_root, cli_lang=lang)
     loc = get_locale_strings(archive_root, effective_lang)
     effective_stale_days = resolve_effective_stale_days(archive_root, stale_days)
-    today_date = date.fromisoformat(parse_iso_date(today_iso))
+    today_date = parse_strict_iso_date(parse_iso_date(today_iso))
 
     # Collect valid task records paired with their actual directory names and surface malformed directories
     records: list[tuple[str, dict[str, Any]]] = []
@@ -1911,7 +2455,7 @@ def render_index(
             malformed_dirs.append(
                 (
                     child.name,
-                    loc["err_invalid_meta"].format(meta_file=META_FILE_NAME, error=exc),
+                    loc["err_invalid_meta"].format(meta_file=META_FILE_NAME, error=str(exc)),
                 )
             )
             continue
@@ -1955,13 +2499,13 @@ def render_index(
     done_group.sort(key=task_sort_key, reverse=True)
     closed_group.sort(key=task_sort_key, reverse=True)
 
-    headers = loc["index_headers"]
+    headers = tuple(escape_markdown_cell(str(col)) for col in loc["index_headers"])
     header_line = (
         f"| {headers[0]} | {headers[1]} | {headers[2]} | "
         f"{headers[3]} | {headers[4]} | {headers[5]} |"
     )
     divider_line = "| :--- | :--- | :--- | :--- | :--- | :--- |"
-    empty_row = f"| {loc['none']} | - | - | - | - | - |"
+    empty_row = f"| {escape_markdown_cell(str(loc['none']))} | - | - | - | - | - |"
 
     lines = [
         f"# {loc['index_title']}",
@@ -2031,7 +2575,9 @@ def render_index(
             "",
         ])
         for dir_name, reason in malformed_dirs:
-            lines.append(f"- `{TASKS_DIR_NAME}/{dir_name}`: {reason}")
+            safe_dir = collapse_single_line(dir_name)
+            safe_reason = collapse_single_line(reason)
+            lines.append(f"- `{TASKS_DIR_NAME}/{safe_dir}`: {safe_reason}")
 
     lines.append("")
     index_path = archive_root / INDEX_FILE_NAME
@@ -2083,19 +2629,55 @@ def collect_task_search_result(
         ("tags", ", ".join(str(x) for x in meta.get("tags", []) if x is not None)),
         ("refs", ", ".join(refs_list)),
     ]
-    meta_blob = "\n".join(value for _, value in meta_fields).lower()
+    meta_blob = "\n".join(value for _, value in meta_fields).casefold()
 
+    resolved_task_dir = task_dir.resolve()
     candidate_docs: list[tuple[Path, int]] = []
     for doc_name in (TASK_DOC_NAME, CHANGELOG_DOC_NAME, SESSIONS_DOC_NAME):
         doc_path = task_dir / doc_name
-        if doc_path.is_file():
-            candidate_docs.append((doc_path, 2))
+        if doc_path.is_symlink() or not doc_path.is_file():
+            continue
+
+        try:
+            if doc_path.resolve().parent != resolved_task_dir:
+                continue
+        except (OSError, RuntimeError):
+            continue
+
+        candidate_docs.append((doc_path, 2))
 
     if include_legacy:
         legacy_dir = task_dir / "legacy"
-        if legacy_dir.is_dir():
-            for md_path in sorted(legacy_dir.rglob("*.md"), key=lambda p: p.as_posix().lower()):
-                if md_path.is_file():
+        if legacy_dir.is_dir() and not legacy_dir.is_symlink():
+            try:
+                legacy_inside = legacy_dir.resolve().parent == resolved_task_dir
+            except (OSError, RuntimeError):
+                legacy_inside = False
+
+            if legacy_inside:
+                legacy_md_paths: list[Path] = []
+                for dirpath, dirnames, filenames in os.walk(legacy_dir, followlinks=False):
+                    current_dir = Path(dirpath)
+                    dirnames[:] = sorted(
+                        name for name in dirnames
+                        if not (current_dir / name).is_symlink()
+                    )
+                    for filename in sorted(filenames):
+                        if not filename.lower().endswith(".md"):
+                            continue
+
+                        md_path = current_dir / filename
+                        if md_path.is_symlink() or not md_path.is_file():
+                            continue
+
+                        try:
+                            md_path.resolve().relative_to(resolved_task_dir)
+                        except (OSError, RuntimeError, ValueError):
+                            continue
+
+                        legacy_md_paths.append(md_path)
+
+                for md_path in sorted(legacy_md_paths, key=lambda p: p.as_posix().casefold()):
                     candidate_docs.append((md_path, 1))
 
     # Load all candidate documents so multi-term queries can match across docs in the same task
@@ -2104,11 +2686,11 @@ def collect_task_search_result(
     for doc_path, doc_priority in candidate_docs:
         rel_name = doc_path.relative_to(task_dir).as_posix()
         try:
-            text = doc_path.read_text(encoding="utf-8", errors="ignore")
+            text = doc_path.read_text(encoding="utf-8-sig", errors="ignore")
         except OSError:
             continue
 
-        combined_lower = rel_name.lower() + "\n" + text.lower()
+        combined_lower = rel_name.casefold() + "\n" + text.casefold()
         loaded_docs.append((rel_name, doc_priority, text, combined_lower))
         corpus_parts.append(combined_lower)
 
@@ -2135,13 +2717,13 @@ def collect_task_search_result(
             if not field_value:
                 continue
 
-            lower_val = field_value.lower()
+            lower_val = field_value.casefold()
             if any(term in lower_val for term in terms):
                 hits.append(
                     SearchHit(
                         source=f"{META_FILE_NAME}:{field_name}",
                         line_no=0,
-                        snippet=field_value[:140],
+                        snippet=collapse_single_line(field_value)[:140],
                     )
                 )
 
@@ -2162,7 +2744,7 @@ def collect_task_search_result(
             if not stripped:
                 continue
 
-            lower_line = stripped.lower()
+            lower_line = stripped.casefold()
             if any(term in lower_line for term in terms):
                 hits.append(
                     SearchHit(
@@ -2201,6 +2783,74 @@ def collect_task_search_result(
 # region Subcommand Handlers
 
 
+def resolve_task_update_date(meta: dict[str, Any], current_date: str) -> str:
+    """
+    Validates current_date against task created_at and returns a monotonic updated_at date.
+
+    Rejects dates earlier than created_at so single-task commands cannot produce malformed
+    metadata, and keeps the existing updated_at when backfilling an intermediate date.
+
+    :param meta: Loaded task metadata dictionary
+    :param current_date: Validated ISO date string for the current operation
+    :returns: Monotonic ISO updated_at date string
+    """
+
+    current_dt = parse_strict_iso_date(current_date)
+    created_raw = str(meta.get("created_at") or "").strip()
+    if created_raw:
+        try:
+            created_dt = parse_strict_iso_date(created_raw)
+        except ValueError:
+            created_dt = None
+
+        if created_dt is not None and current_dt < created_dt:
+            raise ValueError(
+                f"--date ({current_date}) cannot be earlier than task created_at ({created_raw})."
+            )
+
+    updated_raw = str(meta.get("updated_at") or "").strip()
+    if updated_raw:
+        try:
+            updated_dt = parse_strict_iso_date(updated_raw)
+            if updated_dt > current_dt:
+                return updated_dt.isoformat()
+        except ValueError:
+            pass
+
+    return current_date
+
+
+def resolve_index_reference_date(archive_root: Path, candidate_date: str) -> str:
+    """
+    Computes a non-regressing INDEX.md reference date when refreshing after a single-task mutation.
+
+    Prevents backfilled historical dates from rewinding the archive-wide reference date
+    earlier than newer tasks already stored under tasks/.
+
+    :param archive_root: Resolved archive root directory
+    :param candidate_date: Validated ISO date string from the current mutation
+    :returns: Reference ISO date string at least as recent as all valid task updated_at dates
+    """
+
+    best_date = parse_strict_iso_date(candidate_date)
+    tasks_root = archive_root / TASKS_DIR_NAME
+    if tasks_root.is_dir():
+        for child in tasks_root.iterdir():
+            if not child.is_dir() or not (child / META_FILE_NAME).is_file():
+                continue
+
+            try:
+                meta = load_meta(child)
+                task_updated = parse_strict_iso_date(str(meta.get("updated_at", "")))
+            except Exception:
+                continue
+
+            if task_updated > best_date:
+                best_date = task_updated
+
+    return best_date.isoformat()
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     """
     Initializes a new task archive folder, writes localized skeletons, and refreshes INDEX.md.
@@ -2214,8 +2864,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if not title:
         raise ValueError("--title cannot be empty or whitespace.")
 
-    if args.lang is not None and args.lang.strip() and not normalize_lang_code(args.lang):
-        raise ValueError(f"Invalid --lang value: {args.lang!r}. Use letters, digits, and hyphens (for example en, zh, zh-TW, ja).")
+    normalized_cli_lang = validate_cli_lang(args.lang)
 
     created_at = parse_iso_date(args.date)
     slug = sanitize_slug(args.slug)
@@ -2230,8 +2879,11 @@ def cmd_init(args: argparse.Namespace) -> int:
     # Resolve language and strings upfront; defer writing config.json until task_dir creation succeeds
     effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang)
     config_path = archive_root / CONFIG_FILE_NAME
+    if (config_path.exists() or config_path.is_symlink()) and not config_path.is_file():
+        raise ValueError(f"Archive config path exists and is not a regular file: {config_path}")
+
     had_config = config_path.is_file()
-    should_persist_config = bool(normalize_lang_code(args.lang) and not had_config)
+    should_persist_config = bool(normalized_cli_lang and not had_config)
     loc = get_locale_strings(archive_root, effective_lang)
 
     meta: dict[str, Any] = {
@@ -2244,7 +2896,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "module": collapse_single_line(args.module or ""),
         "refs": parse_multi_values(args.ref),
         "tags": parse_multi_values(args.tags),
-        "summary": (args.summary or "").strip(),
+        "summary": collapse_single_line(args.summary or ""),
         "sessions": [],
     }
 
@@ -2252,15 +2904,25 @@ def cmd_init(args: argparse.Namespace) -> int:
     should_register_session = (
         bool(args.session_id and args.session_id.strip()) or
         bool(args.session_summary and args.session_summary.strip()) or
+        args.session_status is not None or
         bool(args.auto_session) or
         (args.agent.strip() != "" and args.agent.strip() != "Unknown")
     )
+    if args.status in CLOSED_TASK_STATUSES and args.session_status == "active":
+        raise ValueError(
+            f"--session-status active cannot be used when initializing a closed task (--status {args.status})."
+        )
+
     registered_session_id = ""
     if should_register_session:
         initial_summary = (
-            args.session_summary or args.summary or loc["session_init_default"]
-        ).strip()
-        if args.status == "abandoned":
+            collapse_single_line(args.session_summary or "") or
+            collapse_single_line(args.summary or "") or
+            loc["session_init_default"]
+        )
+        if args.session_status is not None:
+            initial_session_status = args.session_status
+        elif args.status == "abandoned":
             initial_session_status = "abandoned"
         elif args.status in CLOSED_TASK_STATUSES:
             initial_session_status = "done"
@@ -2278,22 +2940,35 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
 
     task_dir.mkdir(parents=True, exist_ok=False)
-    if should_persist_config:
-        save_archive_config(
-            archive_root,
-            {
-                "lang": effective_lang,
-                "stale_days": DEFAULT_STALE_DAYS,
-            },
-        )
-    save_meta(task_dir, meta)
-    write_utf8_lf(task_dir / TASK_DOC_NAME, build_task_markdown(meta, loc))
-    write_utf8_lf(task_dir / CHANGELOG_DOC_NAME, build_initial_changelog(meta, loc))
-    render_sessions_markdown(task_dir, meta, loc)
+    wrote_config = False
+    try:
+        save_meta(task_dir, meta)
+        write_utf8_lf(task_dir / TASK_DOC_NAME, build_task_markdown(meta, loc))
+        write_utf8_lf(task_dir / CHANGELOG_DOC_NAME, build_initial_changelog(meta, loc))
+        render_sessions_markdown(task_dir, meta, loc)
+        if should_persist_config:
+            save_archive_config(
+                archive_root,
+                {
+                    "lang": effective_lang,
+                    "stale_days": DEFAULT_STALE_DAYS,
+                },
+            )
+            wrote_config = True
 
-    # Respect an existing repo-level config.json language when regenerating INDEX.md
-    index_lang = None if had_config else args.lang
-    index_path = render_index(archive_root, today_iso=created_at, lang=index_lang)
+        # Respect an existing repo-level config.json language and avoid rewinding INDEX.md date
+        index_lang = None if had_config else args.lang
+        index_ref_date = resolve_index_reference_date(archive_root, created_at)
+        index_path = render_index(archive_root, today_iso=index_ref_date, lang=index_lang)
+    except BaseException:
+        shutil.rmtree(task_dir, ignore_errors=True)
+        if wrote_config:
+            try:
+                config_path.unlink()
+            except OSError:
+                pass
+
+        raise
     print(f"TASK_ID={task_id}")
     print(f"LANG={effective_lang}")
     if registered_session_id:
@@ -2320,25 +2995,42 @@ def cmd_log_session(args: argparse.Namespace) -> int:
     task_dir = resolve_task_dir(archive_root, args.task)
     meta = load_meta(task_dir)
     current_date = parse_iso_date(args.date)
+    next_updated_at = resolve_task_update_date(meta, current_date)
 
     effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang, task_meta=meta)
     loc = get_locale_strings(archive_root, effective_lang)
+
+    task_status = str(meta.get("status", "in_progress"))
+    if args.status == "active" and task_status in CLOSED_TASK_STATUSES:
+        raise ValueError(
+            f"--status active cannot be used on a closed task ({task_status})."
+        )
+
+    if args.status is not None:
+        resolved_session_status = args.status
+    elif task_status == "abandoned":
+        resolved_session_status = "abandoned"
+    elif task_status in CLOSED_TASK_STATUSES:
+        resolved_session_status = "done"
+    else:
+        resolved_session_status = "active"
 
     action, resolved_session_id = upsert_session_record(
         meta=meta,
         current_date=current_date,
         agent=args.agent,
         session_id=args.session_id,
-        status=args.status,
+        status=resolved_session_status,
         summary=summary,
         supersede_active=args.supersede_active,
     )
 
-    meta["updated_at"] = current_date
+    meta["updated_at"] = next_updated_at
     save_meta(task_dir, meta)
     sync_task_header(task_dir, meta, loc)
     render_sessions_markdown(task_dir, meta, loc)
-    render_index(archive_root, today_iso=current_date)
+    index_ref_date = resolve_index_reference_date(archive_root, next_updated_at)
+    render_index(archive_root, today_iso=index_ref_date)
 
     print(f"SESSION_ACTION={action}")
     print(f"SESSION_ID={resolved_session_id}")
@@ -2366,13 +3058,14 @@ def cmd_log_change(args: argparse.Namespace) -> int:
     task_dir = resolve_task_dir(archive_root, args.task)
     meta = load_meta(task_dir)
     current_date = parse_iso_date(args.date)
+    next_updated_at = resolve_task_update_date(meta, current_date)
 
     effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang, task_meta=meta)
     loc = get_locale_strings(archive_root, effective_lang)
 
     new_refs = parse_multi_values(args.ref)
     meta["refs"] = merge_unique_strings(meta["refs"], new_refs)
-    meta["updated_at"] = current_date
+    meta["updated_at"] = next_updated_at
 
     changelog_path = append_changelog_entry(
         task_dir=task_dir,
@@ -2388,7 +3081,8 @@ def cmd_log_change(args: argparse.Namespace) -> int:
 
     save_meta(task_dir, meta)
     sync_task_header(task_dir, meta, loc)
-    render_index(archive_root, today_iso=current_date)
+    index_ref_date = resolve_index_reference_date(archive_root, next_updated_at)
+    render_index(archive_root, today_iso=index_ref_date)
     print(f"CHANGELOG_DOC={changelog_path}")
     return 0
 
@@ -2405,7 +3099,8 @@ def cmd_collect(args: argparse.Namespace) -> int:
     task_dir = resolve_task_dir(archive_root, args.task)
     meta = load_meta(task_dir)
     current_date = parse_iso_date(args.date)
-    effective_lang = resolve_effective_lang(archive_root, task_meta=meta)
+    next_updated_at = resolve_task_update_date(meta, current_date)
+    effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang, task_meta=meta)
     loc = get_locale_strings(archive_root, effective_lang)
 
     collected_links = collect_evidence_files(
@@ -2416,10 +3111,11 @@ def cmd_collect(args: argparse.Namespace) -> int:
         overwrite=args.overwrite,
     )
 
-    meta["updated_at"] = current_date
+    meta["updated_at"] = next_updated_at
     save_meta(task_dir, meta)
     sync_task_header(task_dir, meta, loc)
-    render_index(archive_root, today_iso=current_date)
+    index_ref_date = resolve_index_reference_date(archive_root, next_updated_at)
+    render_index(archive_root, today_iso=index_ref_date)
 
     for link in collected_links:
         print(f"EVIDENCE_LINK={link}")
@@ -2439,14 +3135,15 @@ def cmd_set_status(args: argparse.Namespace) -> int:
     task_dir = resolve_task_dir(archive_root, args.task)
     meta = load_meta(task_dir)
     current_date = parse_iso_date(args.date)
+    next_updated_at = resolve_task_update_date(meta, current_date)
 
     effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang, task_meta=meta)
     loc = get_locale_strings(archive_root, effective_lang)
 
     meta["status"] = args.status
-    meta["updated_at"] = current_date
+    meta["updated_at"] = next_updated_at
     if args.summary is not None:
-        meta["summary"] = args.summary.strip()
+        meta["summary"] = collapse_single_line(args.summary)
 
     if args.ref:
         meta["refs"] = merge_unique_strings(meta["refs"], parse_multi_values(args.ref))
@@ -2457,11 +3154,25 @@ def cmd_set_status(args: argparse.Namespace) -> int:
 
     save_meta(task_dir, meta)
     sync_task_header(task_dir, meta, loc)
-    index_path = render_index(archive_root, today_iso=current_date)
+    index_ref_date = resolve_index_reference_date(archive_root, next_updated_at)
+    index_path = render_index(archive_root, today_iso=index_ref_date)
 
     print(f"TASK_ID={meta['id']}")
     print(f"STATUS={meta['status']}")
     print(f"INDEX_PATH={index_path}")
+
+    # Warn when closing a task leaves active sessions open without --close-sessions
+    if meta["status"] in CLOSED_TASK_STATUSES:
+        active_count = sum(
+            1 for entry in meta.get("sessions", [])
+            if isinstance(entry, dict) and entry.get("status") == "active"
+        )
+        if active_count > 0:
+            lingering_msg = loc["doctor_lingering_session"].format(
+                status=meta["status"],
+                count=active_count,
+            )
+            print(f"WARNING [lingering_session] {lingering_msg} Pass --close-sessions to settle.")
 
     if not args.no_check_links:
         issues = scan_task_link_issues(task_dir, loc)
@@ -2487,6 +3198,7 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
     task_dir = resolve_task_dir(archive_root, args.task)
     meta = load_meta(task_dir)
     current_date = parse_iso_date(args.date)
+    next_updated_at = resolve_task_update_date(meta, current_date)
 
     effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang, task_meta=meta)
     loc = get_locale_strings(archive_root, effective_lang)
@@ -2521,12 +3233,34 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
         (args.agent.strip() != "" and args.agent.strip() != "Unknown")
     )
     if has_session_options and not session_summary:
-        raise ValueError(
-            "--session-summary is required when using --session-id, --agent, --session-status, or --supersede-active."
-        )
+        # Fall back to task summary, existing matching session summary, or changelog summary before failing
+        existing_session_summary = ""
+        clean_sid = collapse_single_line(args.session_id or "")
+        if clean_sid:
+            for entry in meta.get("sessions", []):
+                if entry.get("session_id") == clean_sid:
+                    existing_session_summary = collapse_single_line(str(entry.get("summary") or ""))
+                    break
 
+        session_summary = (
+            collapse_single_line(args.summary or "") or
+            existing_session_summary or
+            collapse_single_line(change_summary)
+        )
+        if not session_summary:
+            raise ValueError(
+                "--session-summary is required when using --session-id, --agent, --session-status, or --supersede-active "
+                "(unless --summary, --change-summary, or an existing session summary is available)."
+            )
+
+    target_task_status = args.status or str(meta.get("status", "in_progress"))
     if args.session_status == "active" and args.close_sessions:
         raise ValueError("--session-status active cannot be combined with --close-sessions.")
+
+    if args.session_status == "active" and target_task_status in CLOSED_TASK_STATUSES:
+        raise ValueError(
+            f"--session-status active cannot be used with a closed task status ({target_task_status})."
+        )
 
     # Step 1: Collect evidence files first so any source/conflict error aborts cleanly
     collected_links: list[str] = []
@@ -2535,21 +3269,29 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
             task_dir=task_dir,
             raw_sources=args.sources,
             kind=args.kind,
+            custom_name=args.name,
             overwrite=args.overwrite,
         )
 
-    # Step 2: Update status, summary, and references
+    # Step 2: Update status, module, tags, summary, and references
     new_refs = parse_multi_values(args.ref)
     if new_refs:
         meta["refs"] = merge_unique_strings(meta["refs"], new_refs)
+
+    new_tags = parse_multi_values(args.tags)
+    if new_tags:
+        meta["tags"] = merge_unique_strings(meta["tags"], new_tags)
+
+    if args.module is not None:
+        meta["module"] = collapse_single_line(args.module)
 
     if args.status:
         meta["status"] = args.status
 
     if args.summary is not None:
-        meta["summary"] = args.summary.strip()
+        meta["summary"] = collapse_single_line(args.summary)
 
-    meta["updated_at"] = current_date
+    meta["updated_at"] = next_updated_at
 
     # Step 3: Append optional changelog record
     changelog_updated = False
@@ -2572,12 +3314,21 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
     resolved_session_id = ""
     sessions_dirty = False
     if session_summary:
+        if args.session_status is not None:
+            resolved_session_status = args.session_status
+        elif target_task_status == "abandoned":
+            resolved_session_status = "abandoned"
+        elif target_task_status in CLOSED_TASK_STATUSES:
+            resolved_session_status = "done"
+        else:
+            resolved_session_status = "active"
+
         session_action, resolved_session_id = upsert_session_record(
             meta=meta,
             current_date=current_date,
             agent=args.agent,
             session_id=args.session_id,
-            status=args.session_status or "active",
+            status=resolved_session_status,
             summary=session_summary,
             supersede_active=args.supersede_active,
         )
@@ -2593,7 +3344,8 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
     # Step 5: Persist metadata, sync TASK.md header, and refresh root index
     save_meta(task_dir, meta)
     header_synced = sync_task_header(task_dir, meta, loc)
-    index_path = render_index(archive_root, today_iso=current_date)
+    index_ref_date = resolve_index_reference_date(archive_root, next_updated_at)
+    index_path = render_index(archive_root, today_iso=index_ref_date)
 
     print(f"TASK_ID={meta['id']}")
     print(f"STATUS={meta['status']}")
@@ -2609,6 +3361,18 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
         print(f"EVIDENCE_LINK={link}")
 
     print(f"INDEX_PATH={index_path}")
+
+    if meta["status"] in CLOSED_TASK_STATUSES:
+        active_count = sum(
+            1 for entry in meta.get("sessions", [])
+            if isinstance(entry, dict) and entry.get("status") == "active"
+        )
+        if active_count > 0:
+            lingering_msg = loc["doctor_lingering_session"].format(
+                status=meta["status"],
+                count=active_count,
+            )
+            print(f"WARNING [lingering_session] {lingering_msg} Pass --close-sessions to settle.")
 
     if not args.no_check_links:
         issues = scan_task_link_issues(task_dir, loc)
@@ -2636,16 +3400,32 @@ def cmd_index(args: argparse.Namespace) -> int:
 
     # Validate --today and explicit --lang upfront before persisting config.json
     validated_today = parse_iso_date(args.today)
-    normalized_lang = ""
-    if args.lang is not None and args.lang.strip():
-        normalized_lang = normalize_lang_code(args.lang)
-        if not normalized_lang:
-            raise ValueError(
-                f"Invalid --lang value: {args.lang!r}. Use letters, digits, and hyphens (for example en, zh, zh-TW, ja)."
-            )
+    normalized_lang = validate_cli_lang(args.lang)
 
     if args.save_config:
-        config = load_archive_config(archive_root)
+        config_path = archive_root / CONFIG_FILE_NAME
+        if (config_path.exists() or config_path.is_symlink()) and not config_path.is_file():
+            raise ValueError(f"Archive config path exists and is not a regular file: {config_path}")
+
+        if config_path.is_file():
+            # Refuse to overwrite an existing corrupt config.json so user overrides are never destroyed silently
+            try:
+                with config_path.open("r", encoding="utf-8-sig") as handle:
+                    raw_existing = json.load(handle)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(
+                    f"Cannot update existing {CONFIG_FILE_NAME} because it is invalid or unreadable: {exc}"
+                ) from exc
+
+            if not isinstance(raw_existing, dict):
+                raise ValueError(
+                    f"Cannot update existing {CONFIG_FILE_NAME} because its root value is not a JSON object."
+                )
+
+            config = raw_existing
+        else:
+            config = {}
+
         if normalized_lang:
             config["lang"] = normalized_lang
 
@@ -2679,22 +3459,29 @@ def cmd_search(args: argparse.Namespace) -> int:
         raise ValueError(f"--max-hits must be a non-negative integer, got {args.max_hits}.")
 
     archive_root = resolve_archive_root(args.root)
+    effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang)
     tasks_root = archive_root / TASKS_DIR_NAME
     if not tasks_root.is_dir():
         print("MATCHES=0")
         return 0
 
-    effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang)
     loc = get_locale_strings(archive_root, effective_lang)
 
-    terms = [token.strip().lower() for token in args.query if token.strip()]
-    module_filter = (args.module or "").strip().lower()
+    terms = [token.strip().casefold() for token in args.query if token.strip()]
+    module_filter = (args.module or "").strip().casefold()
     status_filter = (args.status or "").strip()
-    ref_filter = (args.ref or "").strip().lower()
+    ref_filter = (args.ref or "").strip().casefold()
 
     results: list[TaskSearchResult] = []
+    resolved_tasks_root = tasks_root.resolve()
     for child in sorted(tasks_root.iterdir(), key=lambda p: p.name):
-        if not child.is_dir():
+        if child.is_symlink() or not child.is_dir():
+            continue
+
+        try:
+            if child.resolve().parent != resolved_tasks_root:
+                continue
+        except (OSError, RuntimeError):
             continue
 
         meta_path = child / META_FILE_NAME
@@ -2710,12 +3497,12 @@ def cmd_search(args: argparse.Namespace) -> int:
             continue
 
         if module_filter:
-            meta_module = str(meta.get("module") or "").lower()
+            meta_module = str(meta.get("module") or "").casefold()
             if module_filter not in meta_module:
                 continue
 
         if ref_filter:
-            all_refs = [item.lower() for item in normalize_refs(meta.get("refs"))]
+            all_refs = [item.casefold() for item in normalize_refs(meta.get("refs"))]
             if not any(ref_filter in item for item in all_refs):
                 continue
 
@@ -2748,21 +3535,21 @@ def cmd_search(args: argparse.Namespace) -> int:
     print(f"MATCHES={len(results)}")
     for item in results:
         meta = item.meta
-        task_id = str(meta.get("id", item.task_dir.name))
-        title = str(meta.get("title", task_id))
+        dir_id = collapse_single_line(item.task_dir.name)
+        title = collapse_single_line(str(meta.get("title", dir_id))) or dir_id
         status_key = str(meta.get("status", "in_progress"))
-        status_label = loc["task_status"].get(status_key, status_key)
-        module_text = str(meta.get("module") or "-")
-        updated_at = str(meta.get("updated_at", "-"))
-        rel_task_doc = f"{TASKS_DIR_NAME}/{item.task_dir.name}/{TASK_DOC_NAME}"
+        status_label = collapse_single_line(str(loc["task_status"].get(status_key, status_key)))
+        module_text = collapse_single_line(str(meta.get("module") or "")) or "-"
+        updated_at = collapse_single_line(str(meta.get("updated_at") or "")) or "-"
+        rel_task_doc = f"{TASKS_DIR_NAME}/{dir_id}/{TASK_DOC_NAME}"
         print(
-            f"- [{status_label}] {task_id} | {title} | "
+            f"- [{status_label}] {dir_id} | {title} | "
             f"{loc['search_label_module']}:{module_text} | "
             f"{loc['search_label_updated']}:{updated_at} | {rel_task_doc}"
         )
         for hit in item.hits:
             location = f"{hit.source}:{hit.line_no}" if hit.line_no > 0 else hit.source
-            print(f"    * {location} -> {hit.snippet}")
+            print(f"    * {location} -> {collapse_single_line(hit.snippet)}")
 
     return 0
 
@@ -2779,26 +3566,36 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     tasks_root = archive_root / TASKS_DIR_NAME
     effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang)
     loc = get_locale_strings(archive_root, effective_lang)
-    today_date = date.fromisoformat(parse_iso_date(args.today))
+    today_date = parse_strict_iso_date(parse_iso_date(args.today))
 
     findings: list[DoctorFinding] = []
     scanned_tasks = 0
 
     # Audit archive-level config.json before resolving stale_days from it
     config_path = archive_root / CONFIG_FILE_NAME
-    if config_path.is_file():
-        try:
-            with config_path.open("r", encoding="utf-8-sig") as handle:
-                raw_cfg = json.load(handle)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    if config_path.exists() or config_path.is_symlink():
+        if not config_path.is_file():
             findings.append(
                 DoctorFinding(
                     category="invalid_config",
                     task_id=CONFIG_FILE_NAME,
-                    detail=loc["doctor_invalid_config"].format(error=exc),
+                    detail=loc["doctor_invalid_config"].format(error="path is not a regular file"),
                 )
             )
             raw_cfg = None
+        else:
+            try:
+                with config_path.open("r", encoding="utf-8-sig") as handle:
+                    raw_cfg = json.load(handle)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                findings.append(
+                    DoctorFinding(
+                        category="invalid_config",
+                        task_id=CONFIG_FILE_NAME,
+                        detail=loc["doctor_invalid_config"].format(error=str(exc)),
+                    )
+                )
+                raw_cfg = None
 
         if raw_cfg is not None and not isinstance(raw_cfg, dict):
             findings.append(
@@ -2808,39 +3605,180 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     detail=loc["doctor_invalid_config"].format(error="root value must be a JSON object"),
                 )
             )
-        elif isinstance(raw_cfg, dict) and "stale_days" in raw_cfg:
-            cfg_stale = raw_cfg["stale_days"]
-            is_valid_stale = isinstance(cfg_stale, int) and not isinstance(cfg_stale, bool) and cfg_stale >= 0
-            if not is_valid_stale:
-                findings.append(
-                    DoctorFinding(
-                        category="invalid_config",
-                        task_id=CONFIG_FILE_NAME,
-                        detail=loc["doctor_invalid_config"].format(
-                            error=f"stale_days must be a non-negative integer, got {cfg_stale!r}"
-                        ),
+        elif isinstance(raw_cfg, dict):
+            if "stale_days" in raw_cfg:
+                cfg_stale = raw_cfg["stale_days"]
+                is_valid_stale = isinstance(cfg_stale, int) and not isinstance(cfg_stale, bool) and cfg_stale >= 0
+                if not is_valid_stale:
+                    findings.append(
+                        DoctorFinding(
+                            category="invalid_config",
+                            task_id=CONFIG_FILE_NAME,
+                            detail=loc["doctor_invalid_config"].format(
+                                error=f"stale_days must be a non-negative integer, got {cfg_stale!r}"
+                            ),
+                        )
                     )
-                )
 
-    if args.stale_days is not None:
-        effective_stale_days = resolve_effective_stale_days(archive_root, args.stale_days)
-    else:
-        try:
-            effective_stale_days = resolve_effective_stale_days(archive_root, None)
-        except ValueError:
-            effective_stale_days = DEFAULT_STALE_DAYS
+            if "lang" in raw_cfg:
+                cfg_lang = raw_cfg["lang"]
+                if not isinstance(cfg_lang, str) or not normalize_lang_code(cfg_lang):
+                    findings.append(
+                        DoctorFinding(
+                            category="invalid_config",
+                            task_id=CONFIG_FILE_NAME,
+                            detail=loc["doctor_invalid_config"].format(
+                                error=f"lang must be a valid language code string, got {cfg_lang!r}"
+                            ),
+                        )
+                    )
+
+            if "overrides" in raw_cfg:
+                raw_overrides = raw_cfg["overrides"]
+                if not isinstance(raw_overrides, dict):
+                    findings.append(
+                        DoctorFinding(
+                            category="invalid_config",
+                            task_id=CONFIG_FILE_NAME,
+                            detail=loc["doctor_invalid_config"].format(
+                                error="overrides must be a JSON object mapping language codes to override objects"
+                            ),
+                        )
+                    )
+                else:
+                    base_catalog = LOCALES[DEFAULT_LANG]
+                    formatter = string.Formatter()
+                    for raw_lang_key, raw_override_map in raw_overrides.items():
+                        if not isinstance(raw_lang_key, str) or not normalize_lang_code(raw_lang_key):
+                            findings.append(
+                                DoctorFinding(
+                                    category="invalid_config",
+                                    task_id=CONFIG_FILE_NAME,
+                                    detail=loc["doctor_invalid_config"].format(
+                                        error=f"overrides key must be a valid language code, got {raw_lang_key!r}"
+                                    ),
+                                )
+                            )
+                            continue
+
+                        if not isinstance(raw_override_map, dict):
+                            findings.append(
+                                DoctorFinding(
+                                    category="invalid_config",
+                                    task_id=CONFIG_FILE_NAME,
+                                    detail=loc["doctor_invalid_config"].format(
+                                        error=f"overrides[{raw_lang_key!r}] must be a JSON object"
+                                    ),
+                                )
+                            )
+                            continue
+
+                        for ov_key, ov_val in raw_override_map.items():
+                            if ov_key not in base_catalog:
+                                findings.append(
+                                    DoctorFinding(
+                                        category="invalid_config",
+                                        task_id=CONFIG_FILE_NAME,
+                                        detail=loc["doctor_invalid_config"].format(
+                                            error=f"unknown override key '{ov_key}' in overrides[{raw_lang_key!r}]"
+                                        ),
+                                    )
+                                )
+                                continue
+
+                            if ov_key in ("task_status", "session_status"):
+                                is_valid_map = (
+                                    isinstance(ov_val, dict) and
+                                    all(
+                                        isinstance(k, str) and isinstance(v, str) and k in base_catalog[ov_key]
+                                        for k, v in ov_val.items()
+                                    )
+                                )
+                                if not is_valid_map:
+                                    findings.append(
+                                        DoctorFinding(
+                                            category="invalid_config",
+                                            task_id=CONFIG_FILE_NAME,
+                                            detail=loc["doctor_invalid_config"].format(
+                                                error=f"overrides[{raw_lang_key!r}][{ov_key!r}] must map valid status keys to string labels"
+                                            ),
+                                        )
+                                    )
+                            elif ov_key in ("index_headers", "sessions_headers"):
+                                is_valid_headers = (
+                                    isinstance(ov_val, list) and
+                                    len(ov_val) == 6 and
+                                    all(isinstance(col, str) for col in ov_val)
+                                )
+                                if not is_valid_headers:
+                                    findings.append(
+                                        DoctorFinding(
+                                            category="invalid_config",
+                                            task_id=CONFIG_FILE_NAME,
+                                            detail=loc["doctor_invalid_config"].format(
+                                                error=f"overrides[{raw_lang_key!r}][{ov_key!r}] must be a 6-item list of strings"
+                                            ),
+                                        )
+                                    )
+                            else:
+                                is_valid_template = (
+                                    isinstance(ov_val, str) and
+                                    validate_locale_override_template(base_catalog[ov_key], ov_val, formatter=formatter)
+                                )
+                                if not is_valid_template:
+                                    findings.append(
+                                        DoctorFinding(
+                                            category="invalid_config",
+                                            task_id=CONFIG_FILE_NAME,
+                                            detail=loc["doctor_invalid_config"].format(
+                                                error=f"invalid template override '{ov_key}' in overrides[{raw_lang_key!r}]"
+                                            ),
+                                        )
+                                    )
+
+    effective_stale_days = resolve_effective_stale_days(archive_root, args.stale_days)
 
     if tasks_root.is_dir():
+        resolved_tasks_root = tasks_root.resolve()
         for child in sorted(tasks_root.iterdir(), key=lambda p: p.name):
             if not child.is_dir():
                 continue
 
+            dir_id = collapse_single_line(child.name)
+            try:
+                is_escaped_dir = child.is_symlink() or child.resolve().parent != resolved_tasks_root
+            except (OSError, RuntimeError):
+                is_escaped_dir = True
+
+            if is_escaped_dir:
+                findings.append(
+                    DoctorFinding(
+                        category="malformed_meta",
+                        task_id=dir_id,
+                        detail=loc["doctor_invalid_task_dir"].format(
+                            error="task directory cannot be a symbolic link or escape tasks/"
+                        ),
+                    )
+                )
+                continue
+
+            try:
+                validate_safe_single_segment(child.name, "task id")
+            except ValueError as exc:
+                findings.append(
+                    DoctorFinding(
+                        category="malformed_meta",
+                        task_id=dir_id,
+                        detail=loc["doctor_invalid_task_dir"].format(error=str(exc)),
+                    )
+                )
+                continue
             meta_path = child / META_FILE_NAME
             if not meta_path.is_file():
                 findings.append(
                     DoctorFinding(
                         category="malformed_meta",
-                        task_id=child.name,
+                        task_id=dir_id,
                         detail=loc["err_missing_meta"].format(meta_file=META_FILE_NAME),
                     )
                 )
@@ -2854,8 +3792,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 findings.append(
                     DoctorFinding(
                         category="malformed_meta",
-                        task_id=child.name,
-                        detail=loc["err_invalid_meta"].format(meta_file=META_FILE_NAME, error=exc),
+                        task_id=dir_id,
+                        detail=loc["err_invalid_meta"].format(meta_file=META_FILE_NAME, error=str(exc)),
                     )
                 )
                 continue
@@ -2871,44 +3809,83 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 findings.append(
                     DoctorFinding(
                         category="malformed_meta",
-                        task_id=child.name,
+                        task_id=dir_id,
                         detail=loc["doctor_id_mismatch"].format(
                             meta_id=task_id,
-                            folder_name=child.name,
+                            folder_name=dir_id,
                         ),
                     )
                 )
 
             if isinstance(raw_meta, dict):
                 raw_tags = raw_meta.get("tags")
-                if raw_tags is not None and not isinstance(raw_tags, list):
+                has_bad_tags = raw_tags is not None and (
+                    not isinstance(raw_tags, list) or
+                    any(not isinstance(item, str) for item in raw_tags)
+                )
+                if has_bad_tags:
                     findings.append(
                         DoctorFinding(
                             category="malformed_meta",
-                            task_id=child.name,
+                            task_id=dir_id,
                             detail=loc["doctor_invalid_field"].format(field="tags"),
                         )
                     )
 
                 raw_refs = raw_meta.get("refs")
-                if raw_refs is not None and not isinstance(raw_refs, (list, dict)):
+                has_bad_refs = False
+                if raw_refs is not None:
+                    if isinstance(raw_refs, list):
+                        has_bad_refs = any(not isinstance(item, str) for item in raw_refs)
+                    elif isinstance(raw_refs, dict):
+                        for ref_vals in raw_refs.values():
+                            if not isinstance(ref_vals, list) or any(not isinstance(item, str) for item in ref_vals):
+                                has_bad_refs = True
+                                break
+                    else:
+                        has_bad_refs = True
+
+                if has_bad_refs:
                     findings.append(
                         DoctorFinding(
                             category="malformed_meta",
-                            task_id=child.name,
+                            task_id=dir_id,
                             detail=loc["doctor_invalid_field"].format(field="refs"),
+                        )
+                    )
+
+                for opt_str_field in ("module", "summary"):
+                    opt_val = raw_meta.get(opt_str_field)
+                    if opt_val is not None and not isinstance(opt_val, str):
+                        findings.append(
+                            DoctorFinding(
+                                category="malformed_meta",
+                                task_id=dir_id,
+                                detail=loc["doctor_invalid_field"].format(field=opt_str_field),
+                            )
+                        )
+
+                raw_task_lang = raw_meta.get("lang")
+                if raw_task_lang is not None and (
+                    not isinstance(raw_task_lang, str) or not normalize_lang_code(raw_task_lang)
+                ):
+                    findings.append(
+                        DoctorFinding(
+                            category="malformed_meta",
+                            task_id=dir_id,
+                            detail=loc["doctor_invalid_field"].format(field="lang"),
                         )
                     )
 
             parsed_dates: dict[str, date] = {}
             for date_field, date_value in (("created_at", created_raw), ("updated_at", updated_raw)):
                 try:
-                    parsed_dates[date_field] = date.fromisoformat(date_value)
+                    parsed_dates[date_field] = parse_strict_iso_date(date_value)
                 except ValueError:
                     findings.append(
                         DoctorFinding(
                             category="malformed_meta",
-                            task_id=child.name,
+                            task_id=dir_id,
                             detail=loc["doctor_invalid_date"].format(
                                 field=date_field,
                                 value=date_value,
@@ -2921,7 +3898,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     findings.append(
                         DoctorFinding(
                             category="malformed_meta",
-                            task_id=child.name,
+                            task_id=dir_id,
                             detail=loc["doctor_date_order"].format(
                                 created_at=created_raw,
                                 updated_at=updated_raw,
@@ -2938,7 +3915,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     findings.append(
                         DoctorFinding(
                             category="malformed_meta",
-                            task_id=child.name,
+                            task_id=dir_id,
                             detail=loc["doctor_invalid_session"].format(
                                 index=idx,
                                 status=str(entry_status),
@@ -2946,15 +3923,55 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                         )
                     )
 
-            # 1. Check stale active tasks
-            if status_key in STALE_CHECK_STATUSES:
+                # Validate optional session timestamps and chronological order
+                sess_started_raw = entry.get("started_at")
+                sess_updated_raw = entry.get("updated_at")
+                sess_started_dt: date | None = None
+                sess_updated_dt: date | None = None
+                sess_date_invalid = False
+                if sess_started_raw is not None:
+                    if isinstance(sess_started_raw, str):
+                        try:
+                            sess_started_dt = parse_strict_iso_date(sess_started_raw)
+                        except ValueError:
+                            sess_date_invalid = True
+                    else:
+                        sess_date_invalid = True
+
+                if sess_updated_raw is not None:
+                    if isinstance(sess_updated_raw, str):
+                        try:
+                            sess_updated_dt = parse_strict_iso_date(sess_updated_raw)
+                        except ValueError:
+                            sess_date_invalid = True
+                    else:
+                        sess_date_invalid = True
+
+                if (
+                    sess_date_invalid or
+                    (sess_started_dt is not None and sess_updated_dt is not None and sess_started_dt > sess_updated_dt)
+                ):
+                    findings.append(
+                        DoctorFinding(
+                            category="malformed_meta",
+                            task_id=dir_id,
+                            detail=loc["doctor_invalid_session_date"].format(
+                                index=idx,
+                                started_at=str(sess_started_raw),
+                                updated_at=str(sess_updated_raw),
+                            ),
+                        )
+                    )
+
+            # 1. Check stale active tasks (0 disables stale warnings)
+            if effective_stale_days > 0 and status_key in STALE_CHECK_STATUSES:
                 try:
-                    idle_days = (today_date - date.fromisoformat(updated_raw)).days
+                    idle_days = (today_date - parse_strict_iso_date(updated_raw)).days
                     if idle_days >= effective_stale_days:
                         findings.append(
                             DoctorFinding(
                                 category="stale_task",
-                                task_id=task_id,
+                                task_id=dir_id,
                                 detail=loc["doctor_stale_task"].format(
                                     status=status_key,
                                     days=idle_days,
@@ -2975,7 +3992,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     findings.append(
                         DoctorFinding(
                             category="lingering_session",
-                            task_id=task_id,
+                            task_id=dir_id,
                             detail=loc["doctor_lingering_session"].format(
                                 status=status_key,
                                 count=active_count,
@@ -2983,12 +4000,49 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                         )
                     )
 
-            # 3. Scan documents for temp paths, absolute paths, and broken relative links
+            # 3. Check TASK.md presence and paired metadata header anchors
+            task_doc_path = child / TASK_DOC_NAME
+            if task_doc_path.is_symlink() or not task_doc_path.is_file():
+                findings.append(
+                    DoctorFinding(
+                        category="malformed_doc",
+                        task_id=dir_id,
+                        detail=loc["doctor_missing_task_doc"].format(task_doc=TASK_DOC_NAME),
+                    )
+                )
+            else:
+                try:
+                    task_doc_text = task_doc_path.read_text(encoding="utf-8-sig")
+                except (UnicodeDecodeError, OSError):
+                    task_doc_text = None
+
+                if task_doc_text is not None:
+                    hdr_start = find_marker_span(task_doc_text, TASK_HEADER_START, skip_fences=True)
+                    hdr_end = (
+                        find_marker_span(
+                            task_doc_text,
+                            TASK_HEADER_END,
+                            start_pos=hdr_start[1],
+                            skip_fences=True,
+                        )
+                        if hdr_start is not None
+                        else None
+                    )
+                    if hdr_start is None or hdr_end is None:
+                        findings.append(
+                            DoctorFinding(
+                                category="malformed_doc",
+                                task_id=dir_id,
+                                detail=loc["doctor_missing_header_anchors"].format(task_doc=TASK_DOC_NAME),
+                            )
+                        )
+
+            # 4. Scan documents for temp paths, absolute paths, and broken relative links
             for issue in scan_task_link_issues(child, loc):
                 findings.append(
                     DoctorFinding(
                         category="link_issue",
-                        task_id=task_id,
+                        task_id=dir_id,
                         detail=(
                             f"[{issue.kind}] {issue.doc_name}:{issue.line_no} "
                             f"({issue.target}) - {issue.message}"
@@ -3036,6 +4090,9 @@ def ensure_gitignore_entry(gitignore_path: Path, entry: str, dry_run: bool) -> s
     :returns: Action status (unchanged / added / would_add)
     """
 
+    if gitignore_path.exists() and gitignore_path.is_dir():
+        raise ValueError(f".gitignore path exists and is a directory: {gitignore_path}")
+
     normalized_entry = entry.strip().rstrip("/") + "/"
     bare_entry = normalized_entry.rstrip("/")
     existing_bom = detect_file_bom(gitignore_path)
@@ -3043,9 +4100,17 @@ def ensure_gitignore_entry(gitignore_path: Path, entry: str, dry_run: bool) -> s
     existing_text = ""
     if gitignore_path.is_file():
         existing_text = gitignore_path.read_text(encoding="utf-8-sig")
+        equivalent_entries = (
+            normalized_entry,
+            bare_entry,
+            "/" + normalized_entry,
+            "/" + bare_entry,
+            normalized_entry + "**",
+            "/" + normalized_entry + "**",
+        )
         for line in existing_text.splitlines():
             stripped = line.strip()
-            if stripped in (normalized_entry, bare_entry, "/" + normalized_entry, "/" + bare_entry):
+            if stripped in equivalent_entries:
                 return "unchanged"
 
     if dry_run:
@@ -3066,15 +4131,19 @@ def infer_rules_project_base(target_path: Path) -> Path:
     """
     Infers the project root directory owning a target rules file.
 
-    Treats <repo>/.cursor/rules/*.mdc as owned by <repo> instead of .cursor/rules/.
+    Treats <repo>/.cursor/rules/*.mdc and hidden client rule folders (.claude/, .github/,
+    .codex/, .agents/) as owned by <repo> instead of the nested config directory.
 
     :param target_path: Resolved path to AGENTS.md, CLAUDE.md, or .mdc rules file
     :returns: Resolved project base directory
     """
 
     parent = target_path.parent
-    if parent.name == "rules" and parent.parent.name == ".cursor":
+    if parent.name == "rules" and parent.parent.name in (".cursor", ".claude", ".agents"):
         return parent.parent.parent
+
+    if parent.name in (".claude", ".github", ".codex", ".agents", ".cursor"):
+        return parent.parent
 
     return parent
 
@@ -3101,7 +4170,10 @@ def normalize_archive_root_label(raw_root: str, base_dir: Path | None = None) ->
 
     resolved_base = (base_dir or Path.cwd()).resolve()
     path_obj = Path(raw_root).expanduser()
-    resolved_root = path_obj.resolve()
+    if path_obj.is_absolute():
+        resolved_root = path_obj.resolve()
+    else:
+        resolved_root = (resolved_base / path_obj).resolve()
 
     # Prefer the path relative to the target project root whenever the archive lives inside it
     try:
@@ -3112,7 +4184,7 @@ def normalize_archive_root_label(raw_root: str, base_dir: Path | None = None) ->
         pass
 
     if path_obj.is_absolute():
-        return path_obj.name or DEFAULT_ARCHIVE_ROOT
+        return resolved_root.as_posix()
 
     return cleaned
 
@@ -3165,13 +4237,39 @@ def cmd_setup_rules(args: argparse.Namespace) -> int:
     if args.remove and args.gitignore:
         raise ValueError("--gitignore cannot be combined with --remove.")
 
-    target_path = Path(args.target).expanduser().resolve()
-    project_base = infer_rules_project_base(target_path)
+    raw_target = Path(args.target).expanduser()
+    is_target_symlink = raw_target.is_symlink()
+    if is_target_symlink and not raw_target.exists():
+        raise ValueError(f"Target rules path is a broken symbolic link: {raw_target}")
+
+    target_path = raw_target.resolve()
+    if target_path.exists() and target_path.is_dir():
+        raise ValueError(f"Target rules path exists and is a directory: {target_path}")
+
+    # Infer project root from the caller-facing link location so symlinked rule files stay bound to this repo
+    logical_target = raw_target.parent.resolve() / raw_target.name
+    project_base = infer_rules_project_base(logical_target)
     if args.root is None:
         archive_root = (project_base / DEFAULT_ARCHIVE_ROOT).resolve()
         root_label = DEFAULT_ARCHIVE_ROOT
     else:
-        archive_root = resolve_archive_root(args.root)
+        raw_root_path = Path(args.root).expanduser()
+        if raw_root_path.is_absolute():
+            archive_root = raw_root_path.resolve()
+        else:
+            archive_root = (project_base / raw_root_path).resolve()
+
+        if archive_root == project_base:
+            raise ValueError("--root cannot point to the project root directory itself.")
+
+        if args.gitignore:
+            try:
+                archive_root.relative_to(project_base)
+            except ValueError as exc:
+                raise ValueError(
+                    "--gitignore cannot be used when --root points outside the target project directory."
+                ) from exc
+
         root_label = normalize_archive_root_label(args.root, base_dir=project_base)
 
     effective_lang = resolve_effective_lang(archive_root, cli_lang=args.lang)
@@ -3181,9 +4279,13 @@ def cmd_setup_rules(args: argparse.Namespace) -> int:
     existing_newline = detect_file_newline(target_path)
     existing_bom = detect_file_bom(target_path)
     existing_text = target_path.read_text(encoding="utf-8-sig") if target_path.is_file() else ""
-    start_idx = existing_text.find(RULES_BLOCK_START)
-    end_idx = existing_text.find(RULES_BLOCK_END, start_idx + len(RULES_BLOCK_START)) if start_idx != -1 else -1
-    has_block = start_idx != -1 and end_idx != -1
+    start_span = find_marker_span(existing_text, RULES_BLOCK_START, skip_fences=True)
+    end_span = (
+        find_marker_span(existing_text, RULES_BLOCK_END, start_pos=start_span[1], skip_fences=True)
+        if start_span is not None
+        else None
+    )
+    has_block = start_span is not None and end_span is not None
 
     if args.remove:
         if not has_block:
@@ -3191,19 +4293,24 @@ def cmd_setup_rules(args: argparse.Namespace) -> int:
             print(f"TARGET={target_path}")
             return 0
 
-        # Strip every managed rules block so manually duplicated blocks are also cleaned up
+        # Strip every managed rules block outside code fences so duplicated blocks are also cleaned up
         new_text = existing_text
         while True:
-            rem_start = new_text.find(RULES_BLOCK_START)
-            if rem_start == -1:
+            rem_start_span = find_marker_span(new_text, RULES_BLOCK_START, skip_fences=True)
+            if rem_start_span is None:
                 break
 
-            rem_end = new_text.find(RULES_BLOCK_END, rem_start + len(RULES_BLOCK_START))
-            if rem_end == -1:
+            rem_end_span = find_marker_span(
+                new_text,
+                RULES_BLOCK_END,
+                start_pos=rem_start_span[1],
+                skip_fences=True,
+            )
+            if rem_end_span is None:
                 break
 
-            before = new_text[:rem_start].rstrip()
-            after = new_text[rem_end + len(RULES_BLOCK_END) :].lstrip()
+            before = new_text[: rem_start_span[0]].rstrip()
+            after = re.sub(r"^(?:[ \t]*\r?\n)+", "", new_text[rem_end_span[1] :])
             if before and after:
                 new_text = before + "\n\n" + after
             elif before:
@@ -3213,10 +4320,12 @@ def cmd_setup_rules(args: argparse.Namespace) -> int:
             else:
                 new_text = ""
 
-        # Delete the file altogether when removing the managed block leaves it empty or an empty .mdc shell
+        # Delete regular files when removing the managed block leaves them empty; keep symlink targets intact
         should_delete_file = (
-            new_text.strip() == "" or
-            (target_path.suffix.lower() == ".mdc" and is_empty_generated_mdc(new_text))
+            not is_target_symlink and (
+                new_text.strip() == "" or
+                (target_path.suffix.lower() == ".mdc" and is_empty_generated_mdc(new_text))
+            )
         )
         if should_delete_file:
             if args.dry_run:
@@ -3235,10 +4344,11 @@ def cmd_setup_rules(args: argparse.Namespace) -> int:
         return 0
 
     if has_block:
+        assert start_span is not None and end_span is not None
         new_text = (
-            existing_text[:start_idx]
+            existing_text[: start_span[0]]
             + block
-            + existing_text[end_idx + len(RULES_BLOCK_END) :]
+            + existing_text[end_span[1] :]
         )
         action = "unchanged" if new_text == existing_text else ("would_update" if args.dry_run else "updated")
     elif existing_text.strip():
@@ -3259,6 +4369,16 @@ def cmd_setup_rules(args: argparse.Namespace) -> int:
 
         action = "would_create" if args.dry_run else "created"
 
+    gitignore_path: Path | None = None
+    if args.gitignore:
+        raw_gitignore = Path(args.gitignore_path).expanduser() if args.gitignore_path else (project_base / ".gitignore")
+        if raw_gitignore.is_symlink() and not raw_gitignore.exists():
+            raise ValueError(f".gitignore path is a broken symbolic link: {raw_gitignore}")
+
+        gitignore_path = raw_gitignore.resolve()
+        if gitignore_path.exists() and gitignore_path.is_dir():
+            raise ValueError(f".gitignore path exists and is a directory: {gitignore_path}")
+
     if not args.dry_run and action != "unchanged":
         target_path.parent.mkdir(parents=True, exist_ok=True)
         write_utf8_with_newline(target_path, new_text, existing_newline, bom=existing_bom)
@@ -3267,11 +4387,7 @@ def cmd_setup_rules(args: argparse.Namespace) -> int:
     print(f"TARGET={target_path}")
 
     if args.gitignore:
-        if args.gitignore_path:
-            gitignore_path = Path(args.gitignore_path).expanduser().resolve()
-        else:
-            gitignore_path = project_base / ".gitignore"
-
+        assert gitignore_path is not None
         gi_action = ensure_gitignore_entry(gitignore_path, root_label, args.dry_run)
         print(f"GITIGNORE_ACTION={gi_action}")
         print(f"GITIGNORE_PATH={gitignore_path}")
@@ -3331,6 +4447,12 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--tags", action="append", help="Tags, repeatable or comma-separated")
     init_parser.add_argument("--agent", default="Unknown", help="Agent platform name")
     init_parser.add_argument("--session-id", default="", help="Initial session ID (auto-generated if omitted with --agent/--auto-session)")
+    init_parser.add_argument(
+        "--session-status",
+        default=None,
+        choices=SESSION_STATUSES,
+        help="Initial session status (defaults from --status: done/abandoned for closed tasks, active otherwise)",
+    )
     init_parser.add_argument("--session-summary", default="", help="Initial session summary")
     init_parser.add_argument(
         "--auto-session",
@@ -3353,9 +4475,9 @@ def build_parser() -> argparse.ArgumentParser:
     session_parser.add_argument("--lang", default=None, help="Optional language override")
     session_parser.add_argument(
         "--status",
-        default="active",
+        default=None,
         choices=SESSION_STATUSES,
-        help="Session lifecycle status",
+        help="Session lifecycle status (defaults from task status: done/abandoned for closed tasks, active otherwise)",
     )
     session_parser.add_argument("--summary", required=True, help="Goal or latest milestone summary for this session")
     session_parser.add_argument(
@@ -3398,6 +4520,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     collect_parser.add_argument("--name", default=None, help="Custom destination filename (single source only)")
     collect_parser.add_argument("--overwrite", action="store_true", help="Overwrite existing file with different content")
+    collect_parser.add_argument("--lang", default=None, help="Optional language override")
     collect_parser.add_argument("--date", default=None, help="Override date YYYY-MM-DD (default: today)")
     collect_parser.set_defaults(handler=cmd_collect)
 
@@ -3435,6 +4558,8 @@ def build_parser() -> argparse.ArgumentParser:
     cp_parser.add_argument("--root", default=DEFAULT_ARCHIVE_ROOT, help="Archive root directory")
     cp_parser.add_argument("--task", required=True, help="Task folder name")
     cp_parser.add_argument("--status", default=None, choices=TASK_STATUSES, help="Optional new task status")
+    cp_parser.add_argument("--module", default=None, help="Optional updated subsystem or module name")
+    cp_parser.add_argument("--tags", action="append", help="Additional tags, repeatable or comma-separated")
     cp_parser.add_argument("--summary", default=None, help="Optional updated one-sentence task summary")
     cp_parser.add_argument("--ref", action="append", help="Additional reference IDs, repeatable or comma-separated")
     cp_parser.add_argument("--change-title", default=None, help="Optional changelog entry heading")
@@ -3447,7 +4572,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--session-status",
         default=None,
         choices=SESSION_STATUSES,
-        help="Session status when --session-summary is supplied (default: active)",
+        help="Session status (defaults from target task status: done/abandoned for closed tasks, active otherwise)",
     )
     cp_parser.add_argument("--session-summary", default=None, help="Optional session summary to register or refresh")
     cp_parser.add_argument(
@@ -3472,6 +4597,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "report", "screenshot"),
         help="Evidence bucket routing for --from files",
     )
+    cp_parser.add_argument("--name", default=None, help="Custom destination filename (single --from source only)")
     cp_parser.add_argument("--overwrite", action="store_true", help="Overwrite differing evidence files")
     cp_parser.add_argument("--no-check-links", action="store_true", help="Skip link and temp-path health checks")
     cp_parser.add_argument("--lang", default=None, help="Optional language override")
@@ -3491,7 +4617,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--stale-days",
         type=int,
         default=None,
-        help="Idle-day threshold for marking active tasks as stale",
+        help="Idle-day threshold for marking active tasks as stale (0 disables stale warnings)",
     )
     index_parser.add_argument("--today", default=None, help="Override reference date YYYY-MM-DD")
     index_parser.set_defaults(handler=cmd_index)
@@ -3525,10 +4651,15 @@ def build_parser() -> argparse.ArgumentParser:
     # doctor subcommand
     doctor_parser = subparsers.add_parser(
         "doctor",
-        help="Audit the entire archive for malformed metadata, link risks, stale tasks, and lingering sessions",
+        help="Audit the entire archive for invalid config, malformed metadata, link risks, stale tasks, and lingering sessions",
     )
     doctor_parser.add_argument("--root", default=DEFAULT_ARCHIVE_ROOT, help="Archive root directory")
-    doctor_parser.add_argument("--stale-days", type=int, default=None, help="Override stale-day threshold")
+    doctor_parser.add_argument(
+        "--stale-days",
+        type=int,
+        default=None,
+        help="Override stale-day threshold (0 disables stale warnings)",
+    )
     doctor_parser.add_argument("--today", default=None, help="Override reference date YYYY-MM-DD")
     doctor_parser.add_argument("--lang", default=None, help="Optional language override")
     doctor_parser.add_argument(

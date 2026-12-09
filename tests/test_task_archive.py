@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1686,28 +1687,41 @@ class TaskArchiveCliTestCase(unittest.TestCase):
         import re
 
         plugin_root = SCRIPT_PATH.parent.parent.parent.parent
-        readme_files = [
-            plugin_root / "README.md",
-            plugin_root / "docs" / "README.zh-CN.md",
-            plugin_root / "docs" / "README.zh-TW.md",
-            plugin_root / "docs" / "README.ja.md",
-            plugin_root / "docs" / "README.ko.md",
-            plugin_root / "docs" / "README.es.md",
-            plugin_root / "docs" / "README.fr.md",
-            plugin_root / "docs" / "README.de.md",
-            plugin_root / "docs" / "README.pt.md",
-            plugin_root / "docs" / "README.ru.md",
+        readme_lang_map = [
+            (plugin_root / "README.md", "en"),
+            (plugin_root / "docs" / "README.zh-CN.md", "zh"),
+            (plugin_root / "docs" / "README.zh-TW.md", "zh-tw"),
+            (plugin_root / "docs" / "README.ja.md", "ja"),
+            (plugin_root / "docs" / "README.ko.md", "ko"),
+            (plugin_root / "docs" / "README.es.md", "es"),
+            (plugin_root / "docs" / "README.fr.md", "fr"),
+            (plugin_root / "docs" / "README.de.md", "de"),
+            (plugin_root / "docs" / "README.pt.md", "pt"),
+            (plugin_root / "docs" / "README.ru.md", "ru"),
         ]
         self.assertFalse((plugin_root / "README.zh-CN.md").exists())
 
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("task_archive_readme_check", SCRIPT_PATH)
+        assert spec is not None and spec.loader is not None
+        ta = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = ta
+        try:
+            spec.loader.exec_module(ta)
+        finally:
+            sys.modules.pop(spec.name, None)
+
         link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
         img_re = re.compile(r'<img\s+[^>]*src="([^"]+)"')
-        for md_file in readme_files:
+        for md_file, lang_code in readme_lang_map:
             self.assertTrue(md_file.is_file(), f"Missing README: {md_file}")
             text = md_file.read_text(encoding="utf-8")
             self.assertIn("English", text)
             self.assertIn("简体中文", text)
             self.assertIn("Русский", text)
+            expected_footer = ta.load_builtin_locale(lang_code)["hook_footer"].format(root_name=".agent-archive")
+            self.assertIn(expected_footer, text, f"Stale hook_footer preview in {md_file}")
             img_matches = list(img_re.finditer(text))
             self.assertGreaterEqual(len(img_matches), 1, f"Missing logo img in {md_file}")
             for img_match in img_matches:
@@ -2314,6 +2328,1134 @@ class TaskArchiveCliTestCase(unittest.TestCase):
         self.assertIn("`tags`", doc_edge.stdout)
         self.assertIn("`refs`", doc_edge.stdout)
         self.assertIn("unsupported status `bogus`", doc_edge.stdout)
+
+    def test_link_scanner_bom_inline_code_backslash_and_quoted_title(self) -> None:
+        """
+        Verifies UTF-8 BOM first-line fence handling, inline code skipping, file:///tmp dedup,
+        backslash relative link detection, and quoted link titles with unbalanced parentheses.
+        """
+
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "scanner-edges",
+            "--title",
+            "Link scanner edge cases",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-01",
+        )
+        task_id = "20261201_scanner-edges"
+        task_dir = self.archive_root / "tasks" / task_id
+        reports_dir = task_dir / "evidence" / "reports"
+        reports_dir.mkdir(parents=True)
+        (reports_dir / "a.txt").write_text("ok\n", encoding="utf-8")
+        (reports_dir / "user's_log.txt").write_text("ok\n", encoding="utf-8")
+
+        # 1. UTF-8 BOM + code fence on line 1 must not invert fence state
+        task_md = task_dir / "TASK.md"
+        task_md.write_bytes(
+            b"\xef\xbb\xbf"
+            + (
+                "```sh\n"
+                "python /tmp/inside-fence.py\n"
+                "```\n"
+                "Real leak: /tmp/outside-fence.py\n"
+            ).encode("utf-8")
+        )
+        bom_proc = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-02",
+        )
+        self.assertIn("LINK_ISSUES=1", bom_proc.stdout)
+        self.assertIn("TASK.md:4", bom_proc.stdout)
+        self.assertNotIn("TASK.md:2", bom_proc.stdout)
+
+        # 2. Inline code spans, apostrophe filenames, file:///tmp dedup, backslash links, and quoted titles
+        task_md.write_text(
+            "# Scanner Checks\n\n"
+            "- Code: `handlers[event](payload)` and `[label](evidence/reports/demo.json)`\n"
+            "- Apostrophe link: [log](evidence/reports/user's_log.txt)\n"
+            "- Temp file URI: [temp](file:///tmp/report.json)\n"
+            "- Backslash link: [win](evidence\\reports\\a.txt)\n"
+            "- Quoted title: [ok](evidence/reports/a.txt \"see (note\") and [bad](evidence/reports/missing.txt)\n",
+            encoding="utf-8",
+        )
+        edge_proc = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-02",
+        )
+        self.assertIn("LINK_ISSUES=3", edge_proc.stdout)
+        self.assertIn("[temp_path] TASK.md:5", edge_proc.stdout)
+        self.assertNotIn("[external_absolute] TASK.md:5", edge_proc.stdout)
+        self.assertIn("[backslash_relative] TASK.md:6", edge_proc.stdout)
+        self.assertIn("[broken_relative] TASK.md:7 (evidence/reports/missing.txt)", edge_proc.stdout)
+        self.assertNotIn("payload", edge_proc.stdout)
+        self.assertNotIn("demo.json", edge_proc.stdout)
+        self.assertNotIn("user's_log.txt", edge_proc.stdout)
+
+    def test_date_monotonicity_lang_validation_multiline_and_relative_setup_rules(self) -> None:
+        """
+        Verifies monotonic --date rules, consistent --lang validation across subcommands,
+        UUID trailing-newline and multiline sanitization, cross-cwd relative setup-rules,
+        and Antigravity root plugin.json schema hygiene.
+        """
+
+        # 1. Monotonic --date: reject earlier than created_at; keep updated_at & INDEX date on backfill
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "date-guard",
+            "--title",
+            "Date monotonicity test",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-05",
+        )
+        task_id = "20261205_date-guard"
+        task_dir = self.archive_root / "tasks" / task_id
+
+        self.run_cli(
+            "log-change",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--title",
+            "Too early",
+            "--summary",
+            "Before creation",
+            "--date",
+            "2026-12-01",
+            expect_ok=False,
+        )
+
+        self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-08",
+        )
+        self.run_cli(
+            "log-change",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--title",
+            "Backfilled middle change",
+            "--summary",
+            "Added retroactive note",
+            "--date",
+            "2026-12-06",
+        )
+        meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["updated_at"], "2026-12-08")
+        self.assertIn("Reference date: 2026-12-08", (self.archive_root / "INDEX.md").read_text(encoding="utf-8"))
+
+        # Backfilling an older new task must not rewind INDEX.md reference date earlier than 2026-12-08
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "older-task",
+            "--title",
+            "Older historical task",
+            "--status",
+            "done",
+            "--date",
+            "2026-12-02",
+        )
+        self.assertIn("Reference date: 2026-12-08", (self.archive_root / "INDEX.md").read_text(encoding="utf-8"))
+
+        # 2. Invalid --lang is rejected consistently across subcommands
+        for sub_args in (
+            ("search", "--root", str(self.archive_root), "--lang", "../../evil"),
+            ("doctor", "--root", str(self.archive_root), "--lang", "../../evil"),
+            ("set-status", "--root", str(self.archive_root), "--task", task_id, "--status", "in_progress", "--lang", "../../evil"),
+            ("setup-rules", "--target", str(self.workspace / "BAD_LANG_AGENTS.md"), "--lang", "../../evil"),
+        ):
+            bad_lang_proc = self.run_cli(*sub_args, expect_ok=False)
+            self.assertNotIn("Traceback", bad_lang_proc.stderr)
+
+        # 3. Multiline --summary / --ref and UUID trailing newline stay single-line
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "multiline-clean",
+            "--title",
+            "Multiline guard",
+            "--ref",
+            "PR#10\nINJECTED",
+            "--summary",
+            "First line\n## Injected Heading",
+            "--agent",
+            "Antigravity",
+            "--session-id",
+            "11111111-2222-3333-4444-555555555555\n",
+            "--date",
+            "2026-12-08",
+        )
+        ml_dir = self.archive_root / "tasks" / "20261208_multiline-clean"
+        self.assertNotIn("\n## Injected Heading", (ml_dir / "TASK.md").read_text(encoding="utf-8"))
+        sessions_text = (ml_dir / "SESSIONS.md").read_text(encoding="utf-8")
+        self.assertIn("[`11111111`](conversation://11111111-2222-3333-4444-555555555555)", sessions_text)
+        self.assertNotIn("555555555555\n)", sessions_text)
+
+        search_proc = self.run_cli("search", "INJECTED", "--root", str(self.archive_root))
+        self.assertIn("meta.json:refs -> PR#10 INJECTED", search_proc.stdout)
+
+        # 4. Cross-cwd setup-rules with relative --root reads target repo config.json
+        repo_x = self.workspace / "repo_x"
+        other_cwd = self.workspace / "other_cwd"
+        (repo_x / "docs" / ".agent-archive").mkdir(parents=True)
+        other_cwd.mkdir()
+        (repo_x / "docs" / ".agent-archive" / "config.json").write_text('{"lang": "zh"}\n', encoding="utf-8")
+        sr_proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT_PATH),
+                "setup-rules",
+                "--target",
+                str(repo_x / "AGENTS.md"),
+                "--root",
+                "docs/.agent-archive",
+                "--dry-run",
+            ],
+            cwd=str(other_cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        self.assertIn("docs/.agent-archive/INDEX.md", sr_proc.stdout)
+        self.assertIn("开始排查", sr_proc.stdout)
+
+        # 5. Root Antigravity plugin.json stays within documented top-level keys
+        plugin_root = SCRIPT_PATH.parent.parent.parent.parent
+        root_manifest = json.loads((plugin_root / "plugin.json").read_text(encoding="utf-8"))
+        allowed_keys = {
+            "name",
+            "description",
+            "logo",
+            "suggestedPrompts",
+            "displayName",
+            "version",
+            "author",
+            "homepage",
+            "repository",
+            "disabled",
+        }
+        self.assertTrue(set(root_manifest.keys()).issubset(allowed_keys), f"Unexpected keys: {root_manifest.keys()}")
+
+    def test_round1_cli_contract_session_dates_and_config_resilience(self) -> None:
+        """
+        Verifies init --session-status, collect --lang, checkpoint session-status derivation and
+        summary fallback, negative stale_days write resilience, session date monotonicity + doctor
+        validation, renamed-dir reporting, lingering session warning, and hidden-dir setup-rules.
+        """
+
+        # 1. init supports --session-status, handles blank --session-summary, and rejects active on closed task
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "bad-init-sess",
+            "--title",
+            "Bad closed active session",
+            "--status",
+            "done",
+            "--agent",
+            "Codex",
+            "--session-status",
+            "active",
+            "--date",
+            "2026-12-01",
+            expect_ok=False,
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "r1-contract",
+            "--title",
+            "Round 1 CLI contract",
+            "--status",
+            "in_progress",
+            "--summary",
+            "Initial goal summary",
+            "--agent",
+            "Codex",
+            "--session-id",
+            "s-init",
+            "--session-status",
+            "superseded",
+            "--session-summary",
+            "   ",
+            "--date",
+            "2026-12-01",
+        )
+        task_id = "20261201_r1-contract"
+        task_dir = self.archive_root / "tasks" / task_id
+        meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["sessions"][0]["status"], "superseded")
+        self.assertEqual(meta["sessions"][0]["summary"], "Initial goal summary")
+
+        # 2. Negative stale_days in config.json must not crash write commands after mutating disk
+        (self.archive_root / "config.json").write_text(
+            json.dumps({"lang": "en", "stale_days": -5}) + "\n",
+            encoding="utf-8",
+        )
+        src_file = self.workspace / "raw_123.txt"
+        src_file.write_text("log payload\n", encoding="utf-8")
+        col_proc = self.run_cli(
+            "collect",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--lang",
+            "zh",
+            "--from",
+            str(src_file),
+            "--date",
+            "2026-12-02",
+        )
+        self.assertIn("EVIDENCE_LINK=[raw_123.txt](evidence/reports/raw_123.txt)", col_proc.stdout)
+        # Restore valid config.json
+        (self.archive_root / "config.json").write_text(
+            json.dumps({"lang": "en", "stale_days": 7}) + "\n",
+            encoding="utf-8",
+        )
+
+        # 3. Session timestamp monotonicity: backfilled middle --date must not rewind session updated_at < started_at
+        self.run_cli(
+            "log-session",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--agent",
+            "Antigravity",
+            "--session-id",
+            "s-later",
+            "--status",
+            "active",
+            "--summary",
+            "Started on Dec 5",
+            "--date",
+            "2026-12-05",
+        )
+        self.run_cli(
+            "log-session",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--agent",
+            "Antigravity",
+            "--session-id",
+            "s-later",
+            "--status",
+            "active",
+            "--summary",
+            "Backfill note on Dec 3",
+            "--date",
+            "2026-12-03",
+        )
+        meta_after_backfill = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        later_sess = [s for s in meta_after_backfill["sessions"] if s["session_id"] == "s-later"][0]
+        self.assertEqual(later_sess["started_at"], "2026-12-05")
+        self.assertEqual(later_sess["updated_at"], "2026-12-05")
+
+        # 4. checkpoint supports --name / --module / --tags, derives closed session status, and falls back summary
+        src_file2 = self.workspace / "tmp_capture.png"
+        src_file2.write_bytes(b"\x89PNG\r\n\x1a\nimg")
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "done",
+            "--session-id",
+            "s-later",
+            "--session-status",
+            "active",
+            "--session-summary",
+            "Cannot stay active on done task",
+            "--date",
+            "2026-12-06",
+            expect_ok=False,
+        )
+        cp_proc = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "done",
+            "--module",
+            "Core/CLI",
+            "--tags",
+            "hardening,v1",
+            "--summary",
+            "Closed with derived session status",
+            "--agent",
+            "Antigravity",
+            "--session-id",
+            "s-later",
+            "--from",
+            str(src_file2),
+            "--name",
+            "final-shot.png",
+            "--date",
+            "2026-12-06",
+        )
+        self.assertIn("EVIDENCE_LINK=![final-shot.png](evidence/screenshots/final-shot.png)", cp_proc.stdout)
+        meta_closed = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta_closed["module"], "Core/CLI")
+        self.assertEqual(meta_closed["tags"], ["hardening", "v1"])
+        closed_sess = [s for s in meta_closed["sessions"] if s["session_id"] == "s-later"][0]
+        self.assertEqual(closed_sess["status"], "done")
+        self.assertEqual(closed_sess["summary"], "Closed with derived session status")
+
+        # 5. set-status closing task without --close-sessions prints lingering_session warning
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "warn-linger",
+            "--title",
+            "Linger warning test",
+            "--status",
+            "in_progress",
+            "--agent",
+            "Codex",
+            "--session-id",
+            "s-open",
+            "--date",
+            "2026-12-06",
+        )
+        linger_proc = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261206_warn-linger",
+            "--status",
+            "done",
+            "--date",
+            "2026-12-06",
+        )
+        self.assertIn("WARNING [lingering_session]", linger_proc.stdout)
+
+        # 6. doctor flags reversed session dates and reports actual folder name for renamed tasks
+        renamed_dir = self.archive_root / "tasks" / "20261206_warn-linger-renamed"
+        (self.archive_root / "tasks" / "20261206_warn-linger").rename(renamed_dir)
+        renamed_meta_path = renamed_dir / "meta.json"
+        renamed_meta = json.loads(renamed_meta_path.read_text(encoding="utf-8"))
+        renamed_meta["sessions"][0]["started_at"] = "2026-12-10"
+        renamed_meta["sessions"][0]["updated_at"] = "2026-12-06"
+        renamed_meta_path.write_text(json.dumps(renamed_meta, indent=2) + "\n", encoding="utf-8")
+
+        search_renamed = self.run_cli("search", "Linger", "--root", str(self.archive_root))
+        self.assertIn("] 20261206_warn-linger-renamed |", search_renamed.stdout)
+
+        doc_renamed = self.run_cli("doctor", "--root", str(self.archive_root), "--today", "2026-12-07", "--strict", expect_ok=False)
+        self.assertIn("[lingering_session] 20261206_warn-linger-renamed:", doc_renamed.stdout)
+        self.assertIn("started_at=2026-12-10, updated_at=2026-12-06", doc_renamed.stdout)
+
+        # 7. setup-rules resolves .claude/CLAUDE.md to repo root and formats {root} in rules_line_2
+        claude_repo = self.workspace / "claude_repo"
+        (claude_repo / "docs" / ".agent-archive").mkdir(parents=True)
+        (claude_repo / "docs" / ".agent-archive" / "config.json").write_text('{"lang": "zh"}\n', encoding="utf-8")
+        claude_rules = claude_repo / ".claude" / "CLAUDE.md"
+        sr_claude = self.run_cli(
+            "setup-rules",
+            "--target",
+            str(claude_rules),
+            "--root",
+            "docs/.agent-archive",
+            "--gitignore",
+        )
+        self.assertIn(f"GITIGNORE_PATH={(claude_repo / '.gitignore').resolve()}", sr_claude.stdout)
+        claude_text = claude_rules.read_text(encoding="utf-8")
+        self.assertIn("`docs/.agent-archive/`", claude_text)
+        self.assertIn("`/plan`", claude_text)
+
+    def test_round2_adversarial_security_markdown_and_schema_hardening(self) -> None:
+        """
+        Verifies template-injection blocking, corrupt config.json save-config protection,
+        UNC/nested-image/escaped-paren link checks, standalone-line anchor protection,
+        malformed tags/refs resilience, GFM pipe-backslash escaping, strict YYYY-MM-DD dates,
+        case-insensitive collect collision checks, and closed-task log-session derivation.
+        """
+
+        # 1. Malicious format_spec/conversion in config.json overrides is rejected cleanly
+        self.archive_root.mkdir(parents=True, exist_ok=True)
+        (self.archive_root / "tasks" / "20261209_broken-json").mkdir(parents=True)
+        (self.archive_root / "tasks" / "20261209_broken-json" / "meta.json").write_text("{bad", encoding="utf-8")
+        (self.archive_root / "config.json").write_text(
+            json.dumps(
+                {
+                    "lang": "en",
+                    "overrides": {
+                        "en": {
+                            "err_invalid_meta": "{error!s:{error.__traceback__.tb_frame.f_globals[os].environ}}",
+                            "index_subtitle": "{today:9999999999}",
+                            "index_headers": ["T|1", "S", "M", "R", "U", "Sum"],
+                        }
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        idx_safe = self.run_cli("index", "--root", str(self.archive_root), "--today", "2026-12-09")
+        self.assertNotIn("environ(", idx_safe.stderr)
+        idx_text = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertIn("T\\|1", idx_text)
+        self.assertIn("failed to parse meta.json:", idx_text)
+
+        # Remove broken task and reset clean config.json
+        shutil.rmtree(self.archive_root / "tasks" / "20261209_broken-json")
+        (self.archive_root / "config.json").write_text('{"lang": "en", "stale_days": 7}\n', encoding="utf-8")
+
+        # 2. index --save-config refuses to overwrite an existing syntactically broken config.json
+        corrupt_root = self.workspace / "corrupt_cfg_root"
+        corrupt_root.mkdir(parents=True)
+        corrupt_payload = '{"lang": "zh", "overrides": {"zh": {"index_title": "Keep"}},}\n'
+        (corrupt_root / "config.json").write_text(corrupt_payload, encoding="utf-8")
+        self.run_cli(
+            "index",
+            "--root",
+            str(corrupt_root),
+            "--stale-days",
+            "10",
+            "--save-config",
+            expect_ok=False,
+        )
+        self.assertEqual((corrupt_root / "config.json").read_text(encoding="utf-8"), corrupt_payload)
+
+        # 3. Link scanner: UNC path -> external_absolute, nested image link detected, escaped parens accepted
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "r2-adv",
+            "--title",
+            "Round 2 adversarial",
+            "--status",
+            "in_progress",
+            "--summary",
+            r"Regex a\|b test",
+            "--date",
+            "2026-12-01",
+        )
+        task_id = "20261201_r2-adv"
+        task_dir = self.archive_root / "tasks" / task_id
+        reports_dir = task_dir / "evidence" / "reports"
+        reports_dir.mkdir(parents=True)
+        (reports_dir / "a(1).txt").write_text("ok\n", encoding="utf-8")
+
+        # Verify GFM table cell escaping preserves literal backslash before pipe (a\\\|b)
+        self.assertIn(r"Regex a\\\|b test", (self.archive_root / "INDEX.md").read_text(encoding="utf-8"))
+
+        task_md = task_dir / "TASK.md"
+        task_md.write_text(
+            task_md.read_text(encoding="utf-8")
+            + "\n- [unc](<\\\\attacker.example\\share\\file.txt>)\n"
+            + "- [nested](evidence/reports/a\\(1\\).txt)\n"
+            + "- [![shot](evidence/screenshots/missing.png)](https://example.com)\n",
+            encoding="utf-8",
+        )
+        scan_proc = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-02",
+        )
+        self.assertIn("LINK_ISSUES=2", scan_proc.stdout)
+        self.assertIn("[external_absolute]", scan_proc.stdout)
+        self.assertIn("attacker.example", scan_proc.stdout)
+        self.assertIn("[broken_relative]", scan_proc.stdout)
+        self.assertIn("missing.png", scan_proc.stdout)
+        self.assertNotIn("a(1).txt", scan_proc.stdout)
+
+        # 4. Inline anchor comment text inside session summary does not duplicate SESSIONS.md across updates
+        for idx_pass in range(2):
+            self.run_cli(
+                "log-session",
+                "--root",
+                str(self.archive_root),
+                "--task",
+                task_id,
+                "--agent",
+                "Codex",
+                "--session-id",
+                f"sess-anchor-{idx_pass}",
+                "--summary",
+                "Handle <!-- task-archive:sessions:end --> safely",
+                "--date",
+                "2026-12-02",
+            )
+        sessions_text = (task_dir / "SESSIONS.md").read_text(encoding="utf-8")
+        standalone_ends = [line for line in sessions_text.splitlines() if line.strip() == "<!-- task-archive:sessions:end -->"]
+        self.assertEqual(len(standalone_ends), 1)
+
+        # Code-fenced rules markers inside AGENTS.md must not be hijacked by setup-rules
+        fenced_agents = self.workspace / "FENCED_AGENTS.md"
+        fenced_agents.write_text(
+            "# Docs\n\n```markdown\n<!-- task-archive:rules:start -->\nexample\n<!-- task-archive:rules:end -->\n```\n",
+            encoding="utf-8",
+        )
+        sr_fenced = self.run_cli("setup-rules", "--target", str(fenced_agents), "--lang", "en")
+        self.assertIn("RULES_ACTION=appended", sr_fenced.stdout)
+        fenced_after = fenced_agents.read_text(encoding="utf-8")
+        self.assertIn("example", fenced_after)
+        self.assertEqual(fenced_after.count("<!-- task-archive:rules:start -->"), 2)
+
+        # 5. Case-only intra-batch collision is rejected across all OSes without --overwrite
+        c1 = self.workspace / "case1"
+        c2 = self.workspace / "case2"
+        c1.mkdir()
+        c2.mkdir()
+        (c1 / "Report.txt").write_text("one\n", encoding="utf-8")
+        (c2 / "report.txt").write_text("two\n", encoding="utf-8")
+        self.run_cli(
+            "collect",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--from",
+            str(c1 / "Report.txt"),
+            "--from",
+            str(c2 / "report.txt"),
+            expect_ok=False,
+        )
+
+        # 6. Malformed tags/refs elements and compact YYYYMMDD dates handled safely and flagged by doctor
+        meta_path = task_dir / "meta.json"
+        raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        raw_meta["tags"] = [{"nested": 1}, "ok-tag"]
+        raw_meta["refs"] = [None, {"a": 1}, "PR#88"]
+        raw_meta["updated_at"] = "20261203"
+        meta_path.write_text(json.dumps(raw_meta, indent=2) + "\n", encoding="utf-8")
+
+        doc_bad = self.run_cli("doctor", "--root", str(self.archive_root), "--today", "2026-12-09", "--strict", expect_ok=False)
+        self.assertIn("`tags`", doc_bad.stdout)
+        self.assertIn("`refs`", doc_bad.stdout)
+        self.assertIn("20261203", doc_bad.stdout)
+
+        # checkpoint --tags must not crash with TypeError even on dirty tags/refs in meta.json
+        cp_clean = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "done",
+            "--close-sessions",
+            "--tags",
+            "new-tag",
+            "--date",
+            "2026-12-03",
+        )
+        self.assertNotIn("Traceback", cp_clean.stderr)
+        repaired_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(repaired_meta["tags"], ["ok-tag", "new-tag"])
+        self.assertEqual(repaired_meta["refs"], ["PR#88"])
+
+        # 7. log-session on closed task defaults to done and rejects explicit --status active
+        self.run_cli(
+            "log-session",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--agent",
+            "Codex",
+            "--session-id",
+            "s-closed-active",
+            "--status",
+            "active",
+            "--summary",
+            "Should fail",
+            "--date",
+            "2026-12-04",
+            expect_ok=False,
+        )
+        self.run_cli(
+            "log-session",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--agent",
+            "Codex",
+            "--session-id",
+            "s-closed-default",
+            "--summary",
+            "Post-close note",
+            "--date",
+            "2026-12-04",
+        )
+        closed_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        added_sess = [s for s in closed_meta["sessions"] if s["session_id"] == "s-closed-default"][0]
+        self.assertEqual(added_sess["status"], "done")
+
+    def test_round3_self_collect_case_rename_batch_overwrite_and_win_users_dedup(self) -> None:
+        """
+        Verifies in-place case rename on self-collect does not lose files, intra-batch case
+        collision with --overwrite leaves one final file and matching link, Windows C:/Users/...
+        paths are not double-flagged by UNIX_HOME_PATH_PATTERN, and setup-rules --remove
+        preserves leading indentation below the removed block.
+        """
+
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "r3-final",
+            "--title",
+            "Round 3 convergence",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-09",
+        )
+        task_id = "20261209_r3-final"
+        task_dir = self.archive_root / "tasks" / task_id
+        reports_dir = task_dir / "evidence" / "reports"
+        reports_dir.mkdir(parents=True)
+
+        # 1. Self-collect renaming only letter case with --overwrite must preserve content in place
+        self_file = reports_dir / "Report.txt"
+        self_file.write_text("precious evidence\n", encoding="utf-8")
+        self_proc = self.run_cli(
+            "collect",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--from",
+            str(self_file),
+            "--name",
+            "report.txt",
+            "--overwrite",
+            "--date",
+            "2026-12-09",
+        )
+        self.assertIn("EVIDENCE_LINK=[report.txt](evidence/reports/report.txt)", self_proc.stdout)
+        disk_names = [entry.name for entry in reports_dir.iterdir()]
+        self.assertEqual(disk_names, ["report.txt"])
+        self.assertEqual((reports_dir / "report.txt").read_text(encoding="utf-8"), "precious evidence\n")
+
+        # 2. Intra-batch case collision with --overwrite keeps only last writer on disk and in links
+        b1 = self.workspace / "batch1"
+        b2 = self.workspace / "batch2"
+        b1.mkdir()
+        b2.mkdir()
+        (b1 / "Alpha.txt").write_text("first\n", encoding="utf-8")
+        (b2 / "alpha.txt").write_text("second\n", encoding="utf-8")
+        batch_proc = self.run_cli(
+            "collect",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--from",
+            str(b1 / "Alpha.txt"),
+            "--from",
+            str(b2 / "alpha.txt"),
+            "--overwrite",
+            "--date",
+            "2026-12-09",
+        )
+        link_lines = [line for line in batch_proc.stdout.splitlines() if line.startswith("EVIDENCE_LINK=")]
+        self.assertEqual(link_lines, ["EVIDENCE_LINK=[alpha.txt](evidence/reports/alpha.txt)"])
+        alpha_names = [entry.name for entry in reports_dir.iterdir() if entry.name.casefold() == "alpha.txt"]
+        self.assertEqual(alpha_names, ["alpha.txt"])
+        self.assertEqual((reports_dir / "alpha.txt").read_text(encoding="utf-8"), "second\n")
+
+        # 3. Windows forward-slash C:/Users/... paths must not be double-flagged as Unix /Users/...
+        task_md = task_dir / "TASK.md"
+        task_md.write_text(
+            "# Windows Path Dedup\n\n"
+            "- Bare: C:/Users/alice/Desktop/report.json\n"
+            "- File URI: [r](file:///C:/Users/alice/report.json)\n"
+            "- Angle link: [r](<C:/Users/alice/my report.json>)\n"
+            "- Real unix after colon: path:/Users/alice/out.log\n",
+            encoding="utf-8",
+        )
+        dedup_proc = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-09",
+        )
+        self.assertIn("LINK_ISSUES=4", dedup_proc.stdout)
+        self.assertIn("(/Users/alice/out.log)", dedup_proc.stdout)
+        self.assertNotIn("(/Users/alice/Desktop/report.json)", dedup_proc.stdout)
+        self.assertNotIn("(/Users/alice/my)", dedup_proc.stdout)
+
+        # 4. setup-rules --remove preserves leading indentation on the line after the removed block
+        indented_agents = self.workspace / "INDENTED_AGENTS.md"
+        indented_agents.write_text(
+            "# Rules\n\n"
+            "<!-- task-archive:rules:start -->\n"
+            "- line 1\n"
+            "<!-- task-archive:rules:end -->\n\n"
+            "  - indented sub-item\n",
+            encoding="utf-8",
+        )
+        self.run_cli("setup-rules", "--target", str(indented_agents), "--remove")
+        self.assertIn("\n\n  - indented sub-item\n", indented_agents.read_text(encoding="utf-8"))
+
+    def test_v110_round2_edge_cases_readonly_doctor_search_setup_rules_and_stale_zero(self) -> None:
+        """
+        Verifies v1.1.0 Round 2 hardening: read-only evidence overwrite, comprehensive doctor checks,
+        --stale-days 0 disabling stale alerts, Unicode casefold + uppercase .MD search, init rollback,
+        and setup-rules boundary guards.
+        """
+
+        # 1. Read-only source file copied into evidence/ must remain writable and overwritable (copy & replace_case)
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "r2-edge",
+            "--title",
+            "Straße Audit",
+            "--module",
+            "Core",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-11-01",
+        )
+        task_id = "20261101_r2-edge"
+        task_dir = self.archive_root / "tasks" / task_id
+
+        ro_src1 = self.workspace / "Report.txt"
+        ro_src2 = self.workspace / "report.txt"
+        ro_src1.write_text("v1 readonly\n", encoding="utf-8")
+        ro_src2.write_text("v2 updated\n", encoding="utf-8")
+        ro_src1.chmod(stat.S_IREAD)
+        try:
+            self.run_cli(
+                "collect",
+                "--root",
+                str(self.archive_root),
+                "--task",
+                task_id,
+                "--from",
+                str(ro_src1),
+                "--date",
+                "2026-11-01",
+            )
+            # Overwrite same-name copy with new content (would fail on Windows if archived copy stayed read-only)
+            self.run_cli(
+                "collect",
+                "--root",
+                str(self.archive_root),
+                "--task",
+                task_id,
+                "--from",
+                str(ro_src2),
+                "--name",
+                "Report.txt",
+                "--overwrite",
+                "--date",
+                "2026-11-01",
+            )
+            # Replace case-variant entry with --overwrite
+            self.run_cli(
+                "collect",
+                "--root",
+                str(self.archive_root),
+                "--task",
+                task_id,
+                "--from",
+                str(ro_src2),
+                "--name",
+                "report.txt",
+                "--overwrite",
+                "--date",
+                "2026-11-01",
+            )
+            archived_report = task_dir / "evidence" / "reports" / "report.txt"
+            self.assertTrue(archived_report.is_file())
+            self.assertEqual(archived_report.read_text(encoding="utf-8"), "v2 updated\n")
+        finally:
+            ro_src1.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+        # 2. --stale-days 0 disables stale warnings in both index and doctor
+        self.run_cli(
+            "index",
+            "--root",
+            str(self.archive_root),
+            "--stale-days",
+            "0",
+            "--today",
+            "2026-12-09",
+        )
+        index_text = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertIn("| In Progress |", index_text)
+        self.assertNotIn("In Progress (stale", index_text)
+
+        doc_zero = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--stale-days",
+            "0",
+            "--today",
+            "2026-12-09",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", doc_zero.stdout)
+
+        # 3. Search matches Unicode casefold (Straße <-> strasse) and uppercase legacy/*.MD
+        legacy_dir = task_dir / "legacy"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "NOTES.MD").write_text("Legacy marker uppercase ext\n", encoding="utf-8")
+        search_unicode = self.run_cli(
+            "search",
+            "--root",
+            str(self.archive_root),
+            "--max-hits",
+            "6",
+            "STRASSE",
+            "UPPERCASE",
+        )
+        self.assertIn("MATCHES=1", search_unicode.stdout)
+        self.assertIn("legacy/NOTES.MD", search_unicode.stdout)
+
+        # 4. Doctor audits invalid config.json overrides/lang, non-string meta fields, missing TASK.md, and missing anchors
+        doc_audit_root = self.workspace / "r2_doctor_audit"
+        self.run_cli(
+            "init",
+            "--root",
+            str(doc_audit_root),
+            "--slug",
+            "missing-doc",
+            "--title",
+            "Missing TASK.md",
+            "--date",
+            "2026-12-09",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(doc_audit_root),
+            "--slug",
+            "bad-anchors",
+            "--title",
+            "Broken header anchors",
+            "--date",
+            "2026-12-09",
+        )
+        (doc_audit_root / "config.json").write_text(
+            json.dumps(
+                {
+                    "lang": "!!!",
+                    "stale_days": 7,
+                    "overrides": {
+                        "en": {
+                            "unknown_key": "x",
+                            "index_title": "{injected}",
+                            "index_headers": ["only", "two"],
+                            "task_status": {"in-progress": "Typo"},
+                        }
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        missing_task_dir = doc_audit_root / "tasks" / "20261209_missing-doc"
+        (missing_task_dir / "TASK.md").unlink()
+        bad_meta = json.loads((missing_task_dir / "meta.json").read_text(encoding="utf-8"))
+        bad_meta["module"] = 123
+        bad_meta["lang"] = "!!!"
+        (missing_task_dir / "meta.json").write_text(json.dumps(bad_meta) + "\n", encoding="utf-8")
+
+        bad_anchor_dir = doc_audit_root / "tasks" / "20261209_bad-anchors"
+        (bad_anchor_dir / "TASK.md").write_text("# Manual Spec\n\nNo header anchors here.\n", encoding="utf-8")
+
+        audit_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(doc_audit_root),
+            "--today",
+            "2026-12-09",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertEqual(audit_proc.returncode, 1)
+        self.assertIn("[invalid_config] config.json:", audit_proc.stdout)
+        self.assertIn("unknown override key 'unknown_key'", audit_proc.stdout)
+        self.assertIn("invalid template override 'index_title'", audit_proc.stdout)
+        self.assertIn("6-item list", audit_proc.stdout)
+        self.assertIn("valid status keys", audit_proc.stdout)
+        self.assertIn("[malformed_doc] 20261209_missing-doc:", audit_proc.stdout)
+        self.assertIn("[malformed_doc] 20261209_bad-anchors:", audit_proc.stdout)
+        self.assertIn("`module`", audit_proc.stdout)
+        self.assertIn("`lang`", audit_proc.stdout)
+
+        # 5. init rejects non-file config.json upfront and rolls back both task_dir and config.json if render_index fails
+        rollback_root = self.workspace / "r2_rollback_arch"
+        (rollback_root / "config.json").mkdir(parents=True)
+        rb_proc = self.run_cli(
+            "init",
+            "--root",
+            str(rollback_root),
+            "--slug",
+            "should-rollback",
+            "--title",
+            "Rollback test",
+            "--lang",
+            "zh",
+            "--date",
+            "2026-12-09",
+            expect_ok=False,
+        )
+        self.assertNotEqual(rb_proc.returncode, 0)
+        self.assertFalse((rollback_root / "tasks" / "20261209_should-rollback").exists())
+
+        post_mkdir_rb_root = self.workspace / "r3_post_mkdir_rollback"
+        (post_mkdir_rb_root / "INDEX.md").mkdir(parents=True)
+        rb2_proc = self.run_cli(
+            "init",
+            "--root",
+            str(post_mkdir_rb_root),
+            "--slug",
+            "post-mkdir-rb",
+            "--title",
+            "Post mkdir rollback",
+            "--lang",
+            "zh",
+            "--date",
+            "2026-12-09",
+            expect_ok=False,
+        )
+        self.assertNotEqual(rb2_proc.returncode, 0)
+        self.assertFalse((post_mkdir_rb_root / "tasks" / "20261209_post-mkdir-rb").exists())
+        self.assertFalse((post_mkdir_rb_root / "config.json").exists())
+
+        # 6. setup-rules rejects directory targets, project-root --root, external --root --gitignore, and dedups /**
+        sr_repo = self.workspace / "sr_edge_repo"
+        sr_repo.mkdir()
+        sr_dir_target = sr_repo / "dir_as_target"
+        sr_dir_target.mkdir()
+        self.run_cli("setup-rules", "--target", str(sr_dir_target), expect_ok=False)
+
+        sr_agents = sr_repo / "AGENTS.md"
+        self.run_cli("setup-rules", "--target", str(sr_agents), "--root", ".", expect_ok=False)
+
+        outside_arch = self.workspace / "external_shared_archive"
+        self.run_cli(
+            "setup-rules",
+            "--target",
+            str(sr_agents),
+            "--root",
+            str(outside_arch),
+            "--gitignore",
+            expect_ok=False,
+        )
+        ext_ok = self.run_cli(
+            "setup-rules",
+            "--target",
+            str(sr_agents),
+            "--root",
+            str(outside_arch),
+        )
+        self.assertIn("RULES_ACTION=created", ext_ok.stdout)
+        self.assertIn(outside_arch.resolve().as_posix(), sr_agents.read_text(encoding="utf-8"))
+
+        # .gitignore containing .agent-archive/** must be treated as already ignoring .agent-archive/
+        gi_glob = sr_repo / ".gitignore"
+        gi_glob.write_text(".agent-archive/**\n", encoding="utf-8")
+        gi_proc = self.run_cli("setup-rules", "--target", str(sr_agents), "--gitignore")
+        self.assertIn("GITIGNORE_ACTION=unchanged", gi_proc.stdout)
+        self.assertEqual(gi_glob.read_text(encoding="utf-8"), ".agent-archive/**\n")
+
+        # 7. Fenced TASK.md header anchors must not hijack sync_task_header
+        fenced_task_md = task_dir / "TASK.md"
+        original_task_md = fenced_task_md.read_text(encoding="utf-8")
+        fenced_prefix = (
+            "```markdown\n"
+            "<!-- task-archive:header:start -->\n"
+            "- Fake fenced header\n"
+            "<!-- task-archive:header:end -->\n"
+            "```\n\n"
+        )
+        fenced_task_md.write_text(fenced_prefix + original_task_md, encoding="utf-8")
+        self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "blocked",
+            "--date",
+            "2026-11-02",
+        )
+        updated_fenced = fenced_task_md.read_text(encoding="utf-8")
+        self.assertIn("- Fake fenced header\n", updated_fenced)
+        self.assertIn("(`blocked`)", updated_fenced)
 
 
 if __name__ == "__main__":

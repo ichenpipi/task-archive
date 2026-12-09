@@ -60,7 +60,7 @@
   "changelog_label_refs": "關聯單號",
   "changelog_label_verification": "驗證狀態",
   "sessions_title_suffix": "工作階段索引",
-  "sessions_intro": "記錄參與本任務的工作階段入口與里程碑摘要，不複製原始完整對話紀錄。返回 [{task_link}]({task_doc})。",
+  "sessions_intro": "記錄參與本任務的工作階段入口與里程碑摘要，不複製完整對話紀錄。返回 [{task_link}]({task_doc})。",
   "sessions_headers": [
     "最近更新",
     "建立日期",
@@ -93,8 +93,9 @@
   "err_missing_meta": "缺少 {meta_file}",
   "err_invalid_meta": "{meta_file} 解析失敗：{error}",
   "warn_temp_path": "偵測到暫存目錄路徑，建議透過 collect 將需長期保存的證據收進 evidence/。",
-  "warn_file_uri": "包含 file:// 絕對路徑連結，請確認是否為專案原始碼參照；若為驗證產物請改用 evidence/ 相對路徑。",
+  "warn_file_uri": "偵測到 file:// 本機連結；若是驗證報告或截圖，請收進 evidence/ 並改用相對路徑。",
   "warn_broken_rel": "相對路徑目標不存在，有連結失效風險。",
+  "warn_backslash_rel": "相對路徑連結包含反斜線，請改用正斜線（/）以確保跨平台 Markdown 相容。",
   "warn_abs_path": "偵測到本機絕對路徑，若為驗收報告或截圖請收進 evidence/ 並改用相對路徑。",
   "search_filename_hit": "檔名命中：{path}",
   "search_label_module": "模組",
@@ -107,11 +108,16 @@
   "doctor_date_order": "meta.json 中的 created_at（{created_at}）晚於 updated_at（{updated_at}）。",
   "doctor_invalid_field": "meta.json 中的 `{field}` 欄位型別或值無效。",
   "doctor_invalid_session": "meta.json 中第 {index} 筆工作階段缺少 session_id 或狀態不受支援：`{status}`。",
+  "doctor_invalid_session_date": "meta.json 中第 {index} 筆工作階段日期無效或倒置（started_at={started_at}，updated_at={updated_at}）。",
+  "doctor_missing_task_doc": "缺少必需的 {task_doc} 檔案。",
+  "doctor_missing_header_anchors": "{task_doc} 缺少成對的標頭同步標記註解（header start/end）。",
+  "doctor_invalid_task_dir": "任務目錄無效：{error}",
   "rules_line_1": "- 開始除錯、重構、設計方案或審查模組前，若專案有 `{root}/`，先查看 `{root}/INDEX.md`（或用 `task-archive` 技能搜尋歷史紀錄），再對照現行程式碼核實。",
-  "rules_line_2": "- 跨工作階段、分階段、含審查或需留存驗證結果的任務，請用 `task-archive` 技能在關鍵節點同步更新文件與證據，不等結束才整理。",
+  "rules_line_2": "- 涉及 `/plan`、跨工作階段、分階段、含審查、產出方案/驗收產物（含用戶端 artifacts）或小改滾雪球進入多輪修改與驗證的任務，請用 `task-archive` 技能在關鍵節點同步寫入 `{root}/`，不等結束才整理。",
   "hook_header": "[task-archive] 偵測到專案任務封存 `{root_name}/`（進行中/待確認/阻塞：{active}，已完成：{done}，已放棄/已封存：{closed}）。",
   "hook_open_tasks_heading": "目前未結束任務：",
   "hook_updated_prefix": "更新 {date}",
   "hook_more_tasks": "- （其餘 {remaining} 項見 `{root_name}/INDEX.md`）",
-  "hook_footer": "開始除錯、修改或審查相關模組前，先看 `{root_name}/INDEX.md` 或用 `task-archive` 技能搜尋歷史紀錄；跨工作階段或分階段任務請在關鍵節點更新進度。"
+  "hook_malformed_notice": "發現 {count} 個異常任務目錄：{dirs}（請執行 `task_archive.py doctor` 排查）。",
+  "hook_footer": "開始除錯、修改或審查相關模組前，先看 `{root_name}/INDEX.md` 或用 `task-archive` 技能搜尋歷史紀錄；遇到 `/plan`、跨工作階段、分階段或審查任務，請在關鍵節點新建或更新任務封存。"
 }

@@ -95,6 +95,7 @@
   "warn_temp_path": "一時ディレクトリのパスを検出しました。保存が必要な証跡は collect で evidence/ に取り込んでください。",
   "warn_file_uri": "file:// 絶対 URI が含まれています。検証エビデンスの場合は evidence/ に移動して相対リンクにしてください。",
   "warn_broken_rel": "相対リンク先が存在しません。",
+  "warn_backslash_rel": "相対リンクにバックスラッシュが含まれています。クロスプラットフォーム互換のためスラッシュ（/）を使用してください。",
   "warn_abs_path": "ローカル絶対パスを検出しました。レポートやスクリーンショットは evidence/ に保存し相対リンクを使ってください。",
   "search_filename_hit": "ファイル名一致：{path}",
   "search_label_module": "モジュール",
@@ -107,11 +108,16 @@
   "doctor_date_order": "meta.json の created_at（{created_at}）が updated_at（{updated_at}）より後になっています。",
   "doctor_invalid_field": "meta.json の `{field}` フィールドの型または値が無効です。",
   "doctor_invalid_session": "meta.json の {index} 番目のセッションで session_id が欠落しているか、未対応のステータスです：`{status}`。",
+  "doctor_invalid_session_date": "meta.json の {index} 番目のセッション日付が無効または逆転しています（started_at={started_at}, updated_at={updated_at}）。",
+  "doctor_missing_task_doc": "必須ファイル {task_doc} が見つかりません。",
+  "doctor_missing_header_anchors": "{task_doc} にメタデータヘッダーの開始・終了アンカーが揃っていません。",
+  "doctor_invalid_task_dir": "タスクディレクトリが無効です：{error}",
   "rules_line_1": "- デバッグ・リファクタリング・設計・レビューを始める前に `{root}/` があれば `{root}/INDEX.md` を確認（または `task-archive` スキルで過去タスクを検索）し、現行コードと照合してください。",
-  "rules_line_2": "- 複数セッション・複数段階・レビューを伴う作業では、`task-archive` スキルで各マイルストーンごとに計画・決定・検証結果を保存してください。",
+  "rules_line_2": "- `/plan`、複数セッション・複数段階・レビューを伴う作業（クライアント artifacts 含む）、または複数ラウンドに拡大した修正では、`task-archive` スキルで各マイルストーンごとに計画・決定・検証結果を `{root}/` に保存してください。",
   "hook_header": "[task-archive] プロジェクトアーカイブ `{root_name}/` を検出しました（進行中/下書き/ブロック中：{active}、完了：{done}、中止/アーカイブ済み：{closed}）。",
   "hook_open_tasks_heading": "未完了タスク：",
   "hook_updated_prefix": "更新 {date}",
   "hook_more_tasks": "- （ほか {remaining} 件は `{root_name}/INDEX.md` を参照）",
-  "hook_footer": "関連モジュールの調査・修正・レビュー前に `{root_name}/INDEX.md` を確認するか `task-archive` スキルで過去記録を検索し、各マイルストーンでアーカイブを更新してください。"
+  "hook_malformed_notice": "異常なタスクディレクトリが {count} 件あります：{dirs}（`task_archive.py doctor` で確認してください）。",
+  "hook_footer": "関連モジュールの調査・修正・レビュー前に `{root_name}/INDEX.md` を確認するか `task-archive` スキルで過去記録を検索し、`/plan` や複数段階・レビュー作業では各マイルストーンでタスクアーカイブを作成または更新してください。"
 }

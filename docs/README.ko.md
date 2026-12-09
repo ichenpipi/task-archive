@@ -11,7 +11,7 @@
 
 AI 코딩 세션을 중간에 닫고 새 채팅을 열어도 이전 작업 맥락을 잃지 않게 해주는 작업 아카이브 도구입니다.
 
-`task-archive`는 계획, 변경 이력, 세션 포인터, 테스트 증적을 마일스톤마다 `.agent-archive/`에 저장합니다. **단독 Agent Skill**로 설치하거나 **전체 Plugin**(Antigravity, Claude Code, Codex, WorkBuddy에서 세션 시작 시 자동 알림 지원)으로 설치할 수 있습니다.
+`task-archive`는 계획, 변경 이력, 세션 포인터, 테스트 증적을 마일스톤마다 `.agent-archive/`에 저장합니다. **단독 Agent Skill**로 설치하거나 **전체 Plugin**(Antigravity, Claude Code, Codex, WorkBuddy, Cursor에서 세션 시작 시 자동 알림 지원)으로 설치할 수 있습니다.
 
 ## 왜 필요한가요?
 
@@ -32,7 +32,8 @@ AI 코딩 세션을 중간에 닫고 새 채팅을 열어도 이전 작업 맥�
 미완료 작업:
 - `20261201_auth-refresh` [진행 중] (Auth; PR#42; 업데이트 2026-12-03): 토큰 갱신 흐름 구현 완료, 통합 테스트 대기
 - `20261120_cache-eviction` [초안 (14일 정체)] (Storage; 업데이트 2026-11-20): 버스트 부하 시 LRU 메모리 급증 원인 분석
-관련 모듈을 디버깅, 수정 또는 리뷰하기 전에 `.agent-archive/INDEX.md`를 확인하거나 `task-archive` 스킬로 이전 기록을 검색하고, 각 마일스톤마다 아카이브를 업데이트하세요.
+관련 모듈을 디버깅, 수정 또는 리뷰하기 전에 `.agent-archive/INDEX.md`를 확인하거나 `task-archive` 스킬로 이전 기록을 검색하고, `/plan`·다단계·리뷰 작업은 각 마일스톤마다 작업 아카이브를 생성하거나 업데이트하세요.
+Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
 ## 설치 방법
@@ -61,7 +62,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 플러그인을 설치하면 매 새 세션 시작 시 `.agent-archive/` 존재 여부를 자동으로 확인합니다.
 
-- **아카이브 있음**: 간결한 요약(미완료 작업 최대 8건 + 완료/종료 건수)을 시작 컨텍스트에 주입하며, Git 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다.
+- **아카이브 있음**: 간결한 요약(미완료 작업 최대 8건 + 완료/종료 건수 + 손상된 작업 폴더 경고)을 시작 컨텍스트에 주입하며, Git 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다.
 - **아카이브 없음**: `{}`만 반환하고 조용히 종료하여 토큰을 소비하지 않습니다.
 
 클라이언트별 설정:
@@ -71,9 +72,9 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 | **Antigravity** | 저장소를 `~/.gemini/config/plugins/task-archive/` 또는 `<repo>/.agents/plugins/task-archive/`에 배치(루트 `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/` 사용). |
 | **Claude Code / WorkBuddy** | 플러그인 마켓플레이스로 추가(예: Claude Code에서 `/plugin marketplace add ichenpipi/task-archive` 후 `/plugin install task-archive@task-archive`)하거나 `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` 등록(`skills/` 및 `hooks/claude-codex-hooks.json` 로드). |
 | **Codex** | `.codex-plugin/plugin.json`이 포함된 플러그인 디렉터리로 설치(`skills/` 및 `hooks/claude-codex-hooks.json` 로드). |
-| **Cursor** | `.cursor-plugin/plugin.json`으로 Cursor 플러그인을 설치(`skills/` 및 `hooks/cursor-hooks.json` 자동 로드)하거나, 방법 A로 Skill 설치 후 `python -B "<skill directory>/scripts/task_archive.py" setup-rules --target .cursor/rules/task-archive.mdc`(macOS/Linux는 필요 시 `python3`)로 상시 규칙을 활성화하고 필요 시 아래 `.cursor/hooks.json`을 추가하세요. |
+| **Cursor** | `.cursor-plugin/plugin.json`으로 Cursor 플러그인을 설치(`skills/` 및 `hooks/cursor-hooks.json` 자동 로드)하거나, 방법 A로 Skill을 설치한 뒤 `setup-rules --target .cursor/rules/task-archive.mdc`로 상시 규칙을 켜고 필요 시 아래 `.cursor/hooks.json`을 추가하세요. |
 
-선택적 `.cursor/hooks.json` 예시 (Cursor는 `"version": 1`과 카멜케이스 `"sessionStart"`가 필요합니다):
+선택적 `.cursor/hooks.json` 예시 (Cursor는 `"version": 1`과 카멜케이스 `"sessionStart"`가 필요합니다; macOS/Linux는 필요 시 `python3`, Windows JSON 경로는 `/` 또는 `\\` 사용):
 
 ```json
 {
@@ -90,7 +91,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 ### 설치 확인
 
-환경에 따라 `python` 대신 `python3` 또는 `py -3`을 사용하세요:
+`<skill directory>`를 설치된 `task-archive` 스킬 폴더로 바꾸고, 환경에 따라 `python` 대신 `python3` 또는 `py -3`을 사용하세요:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" --help
@@ -109,10 +110,10 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 ## 주요 기능
 
 - **외부 의존성 없음**: 순수 Python 3.8+ 표준 라이브러리 구현(`skills/task-archive/scripts/task_archive.py`, `hooks/session_start.py`).
-- **다국어 지원**: 10개 주요 언어(`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) 기본 내장 — 템플릿, 인덱스, 진단, `setup-rules`, `SessionStart` 훅 전반에 일관 적용되며 `.agent-archive/config.json`에 기본 언어를 저장하고 기타 언어 커스텀 오버라이드도 지원합니다.
+- **다국어 지원**: 10개 주요 언어(`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`)를 기본 내장해 템플릿, 인덱스, 진단, `setup-rules`, `SessionStart` 훅 전반에 일관 적용합니다. 기본 언어는 `.agent-archive/config.json`에 저장되며 다른 언어의 커스텀 오버라이드도 지원합니다.
 - **한 번의 명령으로 마일스톤 기록**: `checkpoint` 하나로 상태 변경, `CHANGELOG.md` 추가, `SESSIONS.md` 갱신, `evidence/` 파일 수집, `TASK.md` 헤더 동기화, 링크 검사, `INDEX.md` 재생성을 모두 처리합니다.
 - **호스트 세션 ID가 없어도 동작**: 클라이언트가 세션 ID를 제공하면 그대로 쓰고, 없으면 짧은 폴백 ID(`YYYYMMDD-<agent>-<6hex>`)를 자동 생성해 같은 세션 내에서 재사용합니다.
-- **전체 아카이브 건강 진단**: `doctor`가 손상된 `meta.json`, 깨진 상대 링크, 임시/로컬 절대 경로(코드 펜스 제외), 정체된 작업, 종료된 작업에 남아 있는 활성 세션을 한 번에 찾아냅니다.
+- **전체 아카이브 건강 진단**: `doctor`(`--strict` 옵션으로 문제 발견 시 종료 코드 1 반환)가 잘못된 `config.json` / `meta.json`, 깨진 링크 및 백슬래시 상대 경로, 임시/로컬 절대 경로(코드 펜스 제외), 정체된 작업, 종료된 작업에 남아 있는 활성 세션을 한 번에 찾아냅니다.
 
 ## 아카이브 구조
 
@@ -138,13 +139,13 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | `init` | `tasks/YYYYMMDD_<slug>/` 생성, 초기 문서 작성, 필요 시 첫 세션 등록, `INDEX.md` 갱신 |
 | `search` | 키워드, `--module`, `--status`, `--ref`로 작업 검색(`--no-legacy`를 주지 않으면 `tasks/<id>/legacy/*.md` 마이그레이션 읽기 전용 문서 포함) |
 | `checkpoint` | 상태, 변경 이력, 세션 요약, 증적 파일, `TASK.md` 헤더, `INDEX.md`를 한 번에 업데이트 |
-| `setup-rules` | `AGENTS.md`, `CLAUDE.md`, `.mdc`에 관리형 2줄 리콜 규칙 추가·갱신·삭제 |
+| `setup-rules` | `AGENTS.md`, `CLAUDE.md`, `.mdc` 또는 숨김 규칙 폴더(`.claude/`, `.github/`, `.codex/`, `.agents/`)에 관리형 2줄 리콜 규칙 추가·갱신·삭제 |
 | `log-session` | 세션 행 추가 또는 업데이트(인수인계 시 `--supersede-active`로 이전 활성 세션 교체) |
 | `log-change` | `CHANGELOG.md`에 변경/리뷰 항목 추가, 참조 병합 및 `TASK.md` 헤더 동기화 |
 | `collect` | 리포트, 로그, 스크린샷을 `evidence/`로 복사하고 상대 Markdown 링크 출력 |
 | `set-status` | 상태와 요약 업데이트, `TASK.md` 헤더 동기화, 선택적 활성 세션 종료 및 링크 검사 |
-| `doctor` | 아카이브 전체를 감사하여 메타데이터 오류, 링크 위험, 정체 작업, 미종료 세션 보고 |
-| `index` | `<root>/INDEX.md` 재생성 및 정체 일수 표시 |
+| `doctor` | 아카이브 전체를 감사하여 `config.json`/메타데이터 오류, 링크 위험, 정체 작업, 미종료 세션 보고 (`--strict`는 오류 시 종료 코드 1) |
+| `index` | `<root>/INDEX.md` 재생성 및 정체 일수 표시 (`--save-config`로 `--lang` / `--stale-days`를 `config.json`에 저장) |
 
 ## 커스텀 언어 라벨 (`config.json`)
 

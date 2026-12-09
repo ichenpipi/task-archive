@@ -4,16 +4,14 @@ license: MIT
 compatibility: "Requires Python 3.8+ (standard library only)"
 metadata:
   author: ichenpipi
-  version: "1.0.0"
+  version: "1.1.0"
 description: >-
-  Trigger BEFORE debugging, refactoring, designing features, or reviewing code
-  whenever .agent-archive/ exists (or for any multi-session, multi-stage, or review-heavy task):
-  checks .agent-archive/INDEX.md for prior decisions, keeps TASK.md updated at each milestone,
-  tracks revisions and session takeovers, collects test reports and screenshots, and audits
-  archive health. Do NOT trigger for simple one-off questions or tiny edits.
-  当工作区存在 .agent-archive/ 或开展跨会话、分阶段、排错、重构、方案评审任务前优先触发：
-  先查历史任务与决策，在关键节点同步更新方案、变更记录、会话接管与验证证据；
-  简单单轮问答或一行微调不触发。
+  Use BEFORE debugging, refactoring, designing, or reviewing code when .agent-archive/
+  exists, or for any /plan, multi-session, multi-stage, review/fix cycle, client
+  plan/walkthrough artifact, or tweak snowballing into multi-round edits: check prior
+  decisions, checkpoint TASK.md/evidence at milestones, and audit archive health.
+  Skip one-off Q&A and tiny edits.
+  存在 .agent-archive/ 或 /plan、跨会话、分阶段、排错重构、方案评审、客户端 artifacts 及多轮验证任务时触发；单轮问答或一行微调不触发。
 ---
 
 # Task Archive
@@ -38,7 +36,7 @@ Run `<skill directory>/scripts/task_archive.py` (`<skill directory>` is the fold
 ## Archive Root and Scope
 
 - **Default root**: `.agent-archive/` at the repository root. If project instructions specify another path, pass it via `--root`.
-- **When to create an archive**: Multi-session work, multi-stage changes, tasks with design review or multiple revisions, or tasks that need saved verification results.
+- **When to create an archive**: `/plan` or design docs (including plans/walkthroughs written to client artifact panes), multi-session or multi-stage changes, tasks with review/fix rounds, tasks that need saved verification results, or a small tweak that snowballs into multiple rounds of edits and verification.
 - **When NOT to create an archive**: Quick Q&A, simple read-only lookups, one-line tweaks, or short exploratory chats dropped before a real plan forms.
 - **What stays outside the archive**:
   - Scratch notes, temporary scripts, and one-off review patches or diff HTML files belong in the OS temp folder, not in `.agent-archive/`.
@@ -76,7 +74,7 @@ Write `TASK.md` so a brand-new session with zero chat history can pick up the wo
 5. **Progress and Verification**: Done, in-progress, and next-up items; touched files and VCS state; test results with scope; blockers and dead ends already ruled out.
 6. **Handoff Guide**: Next concrete step, prerequisites, gotchas, and exact commands to reproduce, run, and verify.
 
-**Path hygiene**: Refer to project source files with inline code using repository-relative paths (such as `` `src/auth.ts` ``), not Markdown links (Markdown relative links resolve from `tasks/YYYYMMDD_<slug>/`). Put saved reports and screenshots in `evidence/` with task-relative Markdown links. Avoid local machine absolute paths (`/Users/...`, `/home/...`, `C:/...`) or temp paths in prose, because `set-status` and `doctor` flag them as link risks (fenced code blocks are skipped).
+**Path hygiene**: Refer to project source files with inline code using repository-relative paths (such as `` `src/auth.ts` ``), not Markdown links (Markdown relative links resolve from `tasks/YYYYMMDD_<slug>/`). Put saved reports and screenshots in `evidence/` with task-relative Markdown links. Avoid local machine absolute paths (`/Users/...`, `/home/...`, `C:/...`) or temp paths in prose, because `checkpoint`, `set-status`, and `doctor` flag them as link risks (fenced code blocks are skipped).
 
 ## Session ID Convention
 
@@ -89,7 +87,7 @@ Treat every substantive turn as if it could be the last turn of this session.
 
 ### 0. Check Prior Archives First
 
-Before debugging, designing, editing, or reviewing a module—even if the user never mentions old work—check whether `<root>/INDEX.md` exists. If it does, read `INDEX.md` or search by class name, keyword, module, or issue/PR/CL ref:
+Before debugging, designing, editing, or reviewing a module (even if the user never mentions old work), check whether `<root>/INDEX.md` exists. If it does, read `INDEX.md` or search by class name, keyword, module, or issue/PR/CL ref:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" search "keyword" --root ".agent-archive"
@@ -116,9 +114,9 @@ python -B "<skill directory>/scripts/task_archive.py" init \
   --agent "Codex"
 ```
 
-Pass `--session-id "<id>"` if available; otherwise keep the `SESSION_ID=...` printed by `init`. Write the full 6-section plan into `TASK.md` right away.
+Pass `--session-id "<id>"` if available; otherwise keep the `SESSION_ID=...` printed by `init`. When backfilling a finished/superseded historical session on an open task, pass `--session-status done|superseded|abandoned`. Write the full 6-section plan into `TASK.md` right away.
 
-**First-time setup for Skill-only users (ask before running)**: Skip this if the user already has the full `task-archive` plugin active (bundled rules / `SessionStart` hook) or already has a recall rule in their project instructions. Otherwise, when creating `.agent-archive/` in a repo for the first time, ask if they want to add the 2-line recall rule to `AGENTS.md`, `CLAUDE.md`, or `.cursor/rules/task-archive.mdc` (and optionally add `.agent-archive/` to `.gitignore`). Run `setup-rules` only after they agree:
+**First-time setup for Skill-only users (ask before running)**: Skip this if the user already has the full `task-archive` plugin active (bundled rules / `SessionStart` hook) or already has a recall rule in their project instructions. Otherwise, when creating `.agent-archive/` in a repo for the first time, ask if they want to add the 2-line recall rule to `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/task-archive.mdc`, or hidden client rule paths like `.claude/CLAUDE.md` / `.github/copilot-instructions.md` (and optionally add `.agent-archive/` to `.gitignore`). Run `setup-rules` only after they agree:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" setup-rules \
@@ -148,7 +146,7 @@ python -B "<skill directory>/scripts/task_archive.py" log-session \
   --summary "Checked workspace state and resumed stage 2"
 ```
 
-If the new session immediately finishes a milestone in the same turn, you can pass `--supersede-active` directly to `checkpoint` instead of running `log-session` first.
+If the new session immediately finishes a milestone in the same turn, you can pass `--supersede-active` directly to `checkpoint` (along with `--session-summary`, or relying on `--summary` / `--change-summary`) instead of running `log-session` first.
 
 ### 3. Update at Meaningful Milestones (Skip Chitchat)
 
@@ -178,7 +176,7 @@ python -B "<skill directory>/scripts/task_archive.py" checkpoint \
   --from "/path/to/verified.png"
 ```
 
-Single-step commands (`log-change`, `log-session`, `collect`, `set-status`) are still available when you only need one action—for example, collecting a report or screenshot by itself (auto-routed to `evidence/reports/` or `evidence/screenshots/` with relative Markdown links printed):
+Single-step commands (`log-change`, `log-session`, `collect`, `set-status`) are still available when you only need one action. `checkpoint` also supports `--session-status` (auto-derived from `--status` when omitted), `--module`, `--tags`, and `--name` (single `--from` rename). `collect` supports `--kind`, `--name`, `--overwrite`, and `--lang`, auto-routing reports and screenshots into `evidence/` with relative Markdown links printed:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" collect --root ".agent-archive" --task "20261204_short-topic" --from "/path/to/report.json"
@@ -197,13 +195,13 @@ python -B "<skill directory>/scripts/task_archive.py" set-status \
   --summary "Implemented and verified across unit and integration tests"
 ```
 
-Run `doctor` to audit the whole archive for broken metadata, bad relative links, temp/local paths, stalled tasks, and closed tasks that still have an active session:
+Run `doctor` (add `--strict` to exit non-zero on findings) to audit the whole archive for invalid `config.json`, broken metadata, bad relative links, temp/local paths, stalled tasks, and closed tasks that still have an active session:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" doctor --root ".agent-archive"
 ```
 
-Run `index` anytime to rebuild `<root>/INDEX.md`:
+Run `index` anytime to rebuild `<root>/INDEX.md` (pass `--lang` / `--stale-days` with `--save-config` to save repo defaults to `config.json`):
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" index --root ".agent-archive"

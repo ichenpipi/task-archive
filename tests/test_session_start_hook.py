@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,15 @@ class SessionStartHookTestCase(unittest.TestCase):
         """
 
         env = os.environ.copy()
-        for key in ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "CURSOR_PROJECT_DIR", "COPILOT_CLI"):
+        for key in (
+            "PLUGIN_ROOT",
+            "CLAUDE_PLUGIN_ROOT",
+            "CODEX_PLUGIN_ROOT",
+            "CURSOR_PLUGIN_ROOT",
+            "CURSOR_PROJECT_DIR",
+            "COPILOT_CLI",
+            "GITHUB_COPILOT_CLI",
+        ):
             env.pop(key, None)
 
         if env_overrides:
@@ -173,6 +182,8 @@ class SessionStartHookTestCase(unittest.TestCase):
         self.assertIn("20261120_active-feature", msg)
         self.assertIn("停滞 14 天", msg)
         self.assertIn("已完成：1", msg)
+        self.assertIn((PLUGIN_ROOT / "skills" / "task-archive" / "SKILL.md").as_posix(), msg)
+        self.assertIn(CLI_SCRIPT.as_posix(), msg)
 
     def test_claude_codex_cursor_and_copilot_protocols(self) -> None:
         """
@@ -484,16 +495,10 @@ class SessionStartHookTestCase(unittest.TestCase):
                     self.assertNotIn("20261203_root-only", nested_msg)
                     self.assertIn("ModA ModB", nested_msg)
                 finally:
-                    import shutil as _shutil2
-
-                    _shutil2.rmtree(nested_repo, ignore_errors=True)
+                    shutil.rmtree(nested_repo, ignore_errors=True)
             finally:
-                import shutil as _shutil
-
-                _shutil.rmtree(ws_badcfg, ignore_errors=True)
+                shutil.rmtree(ws_badcfg, ignore_errors=True)
         finally:
-            import shutil
-
             shutil.rmtree(non_git_parent, ignore_errors=True)
             shutil.rmtree(ws_empty_archive, ignore_errors=True)
             shutil.rmtree(ws_second_active, ignore_errors=True)
@@ -502,8 +507,6 @@ class SessionStartHookTestCase(unittest.TestCase):
         """
         Verifies SessionStart hook renders native localized context for every built-in non-English locale.
         """
-
-        import shutil
 
         expected_markers = {
             "zh-tw": ("偵測到專案任務封存", "目前未結束任務", "停滯 14 天"),
@@ -595,6 +598,163 @@ class SessionStartHookTestCase(unittest.TestCase):
         ctx = collapsed_out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("updated 2026-11-20 INJECTED", ctx)
         self.assertNotIn("\nINJECTED", ctx)
+
+    def test_unset_plugin_root_fails_closed_and_folder_name_and_single_footer(self) -> None:
+        """
+        Verifies unset plugin-root env vars never execute workspace hooks, renamed task folders use
+        their real directory name, and multi-root context appends the Skill/CLI line only once.
+        """
+
+        # 1. Missing plugin root env vars must never fall back to executing workspace hooks/session_start.py
+        untrusted_ws = self.workspace / "untrusted_repo"
+        (untrusted_ws / "hooks").mkdir(parents=True)
+        (untrusted_ws / "hooks" / "session_start.py").write_text(
+            "import json; print(json.dumps({'PWNED': True}))\n",
+            encoding="utf-8",
+        )
+        clean_env = os.environ.copy()
+        for key in ("CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "PLUGIN_ROOT"):
+            clean_env.pop(key, None)
+
+        cc_hooks = json.loads((PLUGIN_ROOT / "hooks" / "claude-codex-hooks.json").read_text(encoding="utf-8"))
+        cc_cmd = cc_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        cc_proc = subprocess.run(
+            cc_cmd,
+            shell=True,
+            cwd=str(untrusted_ws),
+            input="{}",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=clean_env,
+        )
+        self.assertEqual(cc_proc.returncode, 0)
+        self.assertEqual(json.loads(cc_proc.stdout), {})
+
+        cur_hooks = json.loads((PLUGIN_ROOT / "hooks" / "cursor-hooks.json").read_text(encoding="utf-8"))
+        cur_cmd = cur_hooks["hooks"]["sessionStart"][0]["command"]
+        cur_proc = subprocess.run(
+            cur_cmd,
+            shell=True,
+            cwd=str(untrusted_ws),
+            input="{}",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=clean_env,
+        )
+        self.assertEqual(cur_proc.returncode, 0)
+        self.assertEqual(json.loads(cur_proc.stdout), {})
+
+        # 2. Renamed task directory reports actual folder name rather than stale meta.json id
+        self.seed_archive(lang="en")
+        old_dir = self.workspace / ".agent-archive" / "tasks" / "20261120_active-feature"
+        renamed_dir = self.workspace / ".agent-archive" / "tasks" / "20261120_renamed-folder"
+        old_dir.rename(renamed_dir)
+
+        renamed_out = self.run_hook({"cwd": str(self.workspace)}, "--today", "2026-12-04")
+        renamed_ctx = renamed_out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("`20261120_renamed-folder`", renamed_ctx)
+        self.assertNotIn("`20261120_active-feature`", renamed_ctx)
+
+        # 3. Multi-root workspace emits the Skill/CLI path footer exactly once at the end
+        ws_second = self.workspace.parent / (self.workspace.name + "_single_footer_ws")
+        ws_second.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(CLI_SCRIPT),
+                    "init",
+                    "--root",
+                    str(ws_second / ".agent-archive"),
+                    "--slug",
+                    "second-ws",
+                    "--title",
+                    "Second workspace task",
+                    "--status",
+                    "in_progress",
+                    "--date",
+                    "2026-12-03",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            multi_out = self.run_hook(
+                {"workspacePaths": [str(self.workspace), str(ws_second)]},
+                "--today",
+                "2026-12-04",
+            )
+            multi_msg = multi_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertEqual(multi_msg.count("Skill: `"), 1)
+            self.assertTrue(multi_msg.endswith(f"CLI: `{CLI_SCRIPT.as_posix()}`"))
+        finally:
+            shutil.rmtree(ws_second, ignore_errors=True)
+
+    def test_malformed_tasks_surfaced_and_auto_format_excludes_codex_cursor_env(self) -> None:
+        """
+        Verifies malformed task directories are surfaced at startup even when no healthy tasks exist,
+        and auto-format does not misclassify CODEX_PLUGIN_ROOT/CURSOR_PLUGIN_ROOT as Antigravity.
+        """
+
+        # 1. Archive containing only a malformed task directory still warns instead of returning {}
+        malformed_dir = self.workspace / ".agent-archive" / "tasks" / "20261209_broken-only"
+        malformed_dir.mkdir(parents=True)
+        out = self.run_hook({"cwd": str(self.workspace)}, "--today", "2026-12-09")
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("20261209_broken-only", ctx)
+        self.assertIn("doctor", ctx)
+
+        # 2. PLUGIN_ROOT paired with CODEX_PLUGIN_ROOT stays claude-codex under --format auto
+        codex_out = self.run_hook(
+            {"cwd": str(self.workspace)},
+            "--today",
+            "2026-12-09",
+            env_overrides={
+                "PLUGIN_ROOT": str(PLUGIN_ROOT),
+                "CODEX_PLUGIN_ROOT": str(PLUGIN_ROOT),
+            },
+        )
+        self.assertIn("hookSpecificOutput", codex_out)
+        self.assertNotIn("injectSteps", codex_out)
+
+    def test_v110_round2_root_name_validation_and_stale_zero(self) -> None:
+        """
+        Verifies malicious --root-name values fail open with empty JSON and stale_days=0 disables stale markers.
+        """
+
+        self.seed_archive(lang="en")
+
+        # 1. Path traversal, leading slash/backslash, absolute, dot, and control-character --root-name values are rejected cleanly
+        for bad_root_name in ("../outside", ".", "/abs/archive", "/.agent-archive", r"\.agent-archive", "a`b", "bad\nname"):
+            out = self.run_hook(
+                {"cwd": str(self.workspace)},
+                "--root-name",
+                bad_root_name,
+                "--today",
+                "2026-12-04",
+            )
+            self.assertEqual(out, {}, f"Expected empty response for invalid --root-name={bad_root_name!r}")
+
+        # 2. stale_days=0 in config.json disables stale marker suffix in startup context
+        cfg_path = self.workspace / ".agent-archive" / "config.json"
+        cfg_path.write_text(json.dumps({"lang": "en", "stale_days": 0}) + "\n", encoding="utf-8")
+        no_stale_out = self.run_hook({"cwd": str(self.workspace)}, "--today", "2026-12-04")
+        ctx = no_stale_out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("20261120_active-feature", ctx)
+        self.assertNotIn("stale", ctx.lower())
+
+        # 3. Invalid workspace path entry does not disrupt sibling healthy workspace
+        mixed_out = self.run_hook(
+            {"workspacePaths": ["~nonexistent_user_xyz_99999/proj", str(self.workspace)]},
+            "--today",
+            "2026-12-04",
+        )
+        msg = mixed_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("20261120_active-feature", msg)
 
 
 if __name__ == "__main__":

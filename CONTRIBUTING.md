@@ -1,6 +1,6 @@
 # Contributing to task-archive
 
-Contributions are welcome—especially new language packs, bug reports, and cross-platform improvements.
+Contributions are welcome, especially new language packs, bug reports, and cross-platform improvements.
 
 ## Core Design Principles
 
@@ -15,7 +15,7 @@ Built-in locales live in `skills/task-archive/locales/<lang>.json` (using Englis
 1. Copy `skills/task-archive/locales/es.json` (or `zh.json`) to `skills/task-archive/locales/<code>.json` (lowercase BCP-47 base code such as `it.json`, `nl.json`, or `vi.json`).
 2. Translate every string while keeping all `{placeholder}` names, backticked paths/commands (such as `evidence/`, `task_archive.py index`, `task-archive`, `{root}/INDEX.md`), and 6-column table headers intact.
 3. Add the language code to `BUILTIN_LANGS` (and any common regional aliases to `normalize_lang_code`) in `skills/task-archive/scripts/task_archive.py`.
-4. Run the test suite—`test_all_builtin_locales_parity_and_end_to_end` automatically verifies exact key parity, placeholder matching, and end-to-end rendering for every language.
+4. Run the test suite. `test_all_builtin_locales_parity_and_end_to_end` automatically verifies exact key parity, placeholder matching, and end-to-end rendering for every language.
 
 ## Running Tests
 

@@ -95,6 +95,7 @@
   "warn_temp_path": "Temporärer Verzeichnispfad erkannt; dauerhafte Nachweise mit collect nach evidence/ kopieren.",
   "warn_file_uri": "Absolute file://-URI erkannt; falls es sich um Nachweise handelt, nach evidence/ verschieben und relativ verlinken.",
   "warn_broken_rel": "Ziel des relativen Links existiert nicht.",
+  "warn_backslash_rel": "Relativer Link enthält Backslashes; für plattformübergreifende Markdown-Kompatibilität Schrägstriche (/) verwenden.",
   "warn_abs_path": "Lokaler absoluter Pfad erkannt; Berichte oder Screenshots in evidence/ speichern und relativ verlinken.",
   "search_filename_hit": "Dateinamen-Treffer: {path}",
   "search_label_module": "Modul",
@@ -107,11 +108,16 @@
   "doctor_date_order": "In meta.json liegt created_at ({created_at}) nach updated_at ({updated_at}).",
   "doctor_invalid_field": "Feld `{field}` in meta.json hat einen ungültigen Typ oder Wert.",
   "doctor_invalid_session": "Sitzung #{index} in meta.json hat keine session_id oder einen nicht unterstützten Status: `{status}`.",
+  "doctor_invalid_session_date": "Sitzung #{index} in meta.json hat ungültige oder umgekehrte Daten (started_at={started_at}, updated_at={updated_at}).",
+  "doctor_missing_task_doc": "Erforderliche Datei {task_doc} fehlt.",
+  "doctor_missing_header_anchors": "In {task_doc} fehlen zusammengehörige Metadaten-Header-Anker.",
+  "doctor_invalid_task_dir": "Ungültiges Aufgabenverzeichnis: {error}",
   "rules_line_1": "- Vor dem Debuggen, Refactoring, Entwerfen oder Review eines Moduls `{root}/INDEX.md` prüfen (oder mit dem Skill `task-archive` frühere Aufgaben suchen), sofern `{root}/` existiert, und Notizen mit dem aktuellen Code abgleichen.",
-  "rules_line_2": "- Bei sitzungsübergreifenden, mehrstufigen oder review-intensiven Aufgaben den Skill `task-archive` nutzen, um Pläne, Entscheidungen und Testergebnisse an jedem Meilenstein zu sichern.",
+  "rules_line_2": "- Bei `/plan`, sitzungsübergreifenden, mehrstufigen oder review-intensiven Aufgaben (inkl. Client-Artifacts) sowie kleinen Änderungen, die zu mehrstufigen Anpassungen anwachsen, mit `task-archive` Pläne, Entscheidungen und Nachweise an jedem Meilenstein in `{root}/` sichern.",
   "hook_header": "[task-archive] Archiv gefunden unter `{root_name}/` ({active} aktiv/Entwurf/blockiert, {done} erledigt, {closed} abgebrochen/archiviert).",
   "hook_open_tasks_heading": "Offene Aufgaben:",
   "hook_updated_prefix": "aktualisiert {date}",
   "hook_more_tasks": "- ({remaining} weitere in `{root_name}/INDEX.md`)",
-  "hook_footer": "Vor dem Debuggen, Ändern oder Review eines zugehörigen Moduls `{root_name}/INDEX.md` prüfen oder mit dem Skill `task-archive` frühere Notizen suchen; das Aufgabenarchiv an jedem Meilenstein aktualisieren."
+  "hook_malformed_notice": "Fehlerhafte Aufgabenordner ({count}): {dirs} (`task_archive.py doctor` zur Prüfung ausführen).",
+  "hook_footer": "Vor dem Debuggen, Ändern oder Review eines zugehörigen Moduls `{root_name}/INDEX.md` prüfen oder mit dem Skill `task-archive` frühere Notizen suchen; bei `/plan`, mehrstufigen oder review-intensiven Aufgaben ein Aufgabenarchiv an jedem Meilenstein anlegen oder aktualisieren."
 }

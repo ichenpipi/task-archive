@@ -1,8 +1,8 @@
 {
   "name": "task-archive",
   "displayName": "Task Archive",
-  "version": "1.0.0",
-  "description": "Save AI coding task plans, revisions, and test evidence at each milestone so new sessions pick up cleanly even after abrupt exits.",
+  "version": "1.1.0",
+  "description": "Checkpoint plans, decisions, and test evidence into .agent-archive/ at each milestone, with automatic session-start recall, search, and health checks.",
   "author": {
     "name": "ichenpipi"
   },

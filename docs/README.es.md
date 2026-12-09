@@ -11,7 +11,7 @@
 
 Evita perder el hilo de tus tareas de programación con IA cuando cierras una sesión a medias y abres una nueva.
 
-`task-archive` guarda planes, revisiones, punteros de sesión y evidencia de pruebas en `.agent-archive/` en cada hito natural. Puedes instalarlo como **Agent Skill independiente** o como **Plugin completo** (con recordatorio automático al inicio de sesión en Antigravity, Claude Code, Codex y WorkBuddy).
+`task-archive` guarda planes, revisiones, punteros de sesión y evidencia de pruebas en `.agent-archive/` en cada hito natural. Puedes instalarlo como **Agent Skill independiente** o como **Plugin completo** (con recordatorio automático al inicio de sesión en Antigravity, Claude Code, Codex, WorkBuddy y Cursor).
 
 ## ¿Qué problema resuelve?
 
@@ -32,7 +32,8 @@ Al abrir una nueva sesión en un proyecto que tiene `.agent-archive/`, el plugin
 Tareas abiertas:
 - `20261201_auth-refresh` [En progreso] (Auth; PR#42; actualizada 2026-12-03): Flujo de refresco implementado; faltan pruebas de integración
 - `20261120_cache-eviction` [Borrador (inactiva 14d)] (Storage; actualizada 2026-11-20): Investigar pico de memoria LRU bajo carga repentina
-Antes de depurar, editar o revisar un módulo relacionado, consulta `.agent-archive/INDEX.md` o usa la skill `task-archive` para buscar notas previas; actualiza el archivo de tareas en cada hito.
+Antes de depurar, editar o revisar un módulo relacionado, consulta `.agent-archive/INDEX.md` o usa la skill `task-archive` para buscar notas previas; crea o actualiza un archivo de tarea en cada hito para `/plan`, tareas por etapas o revisiones.
+Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
 ## Instalación
@@ -61,7 +62,7 @@ O copia `skills/task-archive/` (`SKILL.md`, `scripts/task_archive.py` y `locales
 
 Al instalarlo como plugin, cada nueva sesión comprueba automáticamente si existe `.agent-archive/`:
 
-- **Archivo encontrado**: inyecta un resumen compacto (hasta 8 tareas abiertas más el conteo de completadas y cerradas), con soporte para subdirectorios Git y espacios de trabajo multirraíz.
+- **Archivo encontrado**: inyecta un resumen compacto (hasta 8 tareas abiertas, conteo de completadas/cerradas y avisos de carpetas dañadas), con soporte para subdirectorios Git y espacios de trabajo multirraíz.
 - **Sin archivo**: finaliza silenciosamente con `{}` y cero consumo de tokens.
 
 Configuración por cliente:
@@ -71,9 +72,9 @@ Configuración por cliente:
 | **Antigravity** | Coloca el repositorio en `~/.gemini/config/plugins/task-archive/` o `<repo>/.agents/plugins/task-archive/` (usa `plugin.json`, `hooks.json`, `rules/AGENTS.md` y `skills/`). |
 | **Claude Code / WorkBuddy** | Añade este repositorio como marketplace de plugins (por ejemplo, `/plugin marketplace add ichenpipi/task-archive` y luego `/plugin install task-archive@task-archive` en Claude Code) o registra `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` (carga `skills/` y `hooks/claude-codex-hooks.json`). |
 | **Codex** | Instala este repositorio como directorio de plugin de Codex usando `.codex-plugin/plugin.json` (carga `skills/` y `hooks/claude-codex-hooks.json`). |
-| **Cursor** | Instala el plugin mediante `.cursor-plugin/plugin.json` (carga `skills/` y `hooks/cursor-hooks.json`), o instala la Skill (Opción A) y ejecuta `python -B "<skill directory>/scripts/task_archive.py" setup-rules --target .cursor/rules/task-archive.mdc` (usa `python3` en macOS/Linux si corresponde) para activar la regla siempre activa, con `.cursor/hooks.json` opcional abajo. |
+| **Cursor** | Instala el plugin mediante `.cursor-plugin/plugin.json` (carga `skills/` y `hooks/cursor-hooks.json`), o instala la Skill (Opción A) y ejecuta `setup-rules --target .cursor/rules/task-archive.mdc` para activar la regla siempre activa, con `.cursor/hooks.json` opcional abajo. |
 
-Ejemplo opcional de `.cursor/hooks.json` (Cursor exige `"version": 1` y `"sessionStart"` en camelCase):
+Ejemplo opcional de `.cursor/hooks.json` (Cursor exige `"version": 1` y `"sessionStart"` en camelCase; usa `python3` en macOS/Linux si hace falta y `/` o `\\` en rutas JSON de Windows):
 
 ```json
 {
@@ -90,7 +91,7 @@ Ejemplo opcional de `.cursor/hooks.json` (Cursor exige `"version": 1` y `"sessio
 
 ### Verifica la instalación
 
-Usa `python3` o `py -3` si es necesario en tu sistema:
+Reemplaza `<skill directory>` por tu carpeta instalada de `task-archive` y usa `python3` o `py -3` si es necesario en tu sistema:
 
 ```sh
 python -B "<skill directory>/scripts/task_archive.py" --help
@@ -112,7 +113,7 @@ Luego prueba en una sesión nueva:
 - **En tu idioma**: Incluye 10 idiomas integrados (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) en plantillas, índice, diagnósticos, `setup-rules` y hooks `SessionStart`, con idioma por defecto en `.agent-archive/config.json` y sobrescritura personalizada para cualquier otro idioma.
 - **Un comando por hito**: `checkpoint` actualiza estado, añade entrada en `CHANGELOG.md`, actualiza `SESSIONS.md`, copia evidencia en `evidence/`, sincroniza la cabecera de `TASK.md`, revisa enlaces y regenera `INDEX.md` en una sola llamada.
 - **Funciona sin ID de sesión del cliente**: Usa el ID real si el cliente lo expone, o genera uno corto (`YYYYMMDD-<agent>-<6hex>`) reutilizable durante la misma sesión.
-- **Auditoría completa**: `doctor` detecta metadatos dañados, enlaces relativos rotos, rutas temporales o locales absolutas (omitiendo bloques de código), tareas inactivas y tareas cerradas con sesiones aún activas.
+- **Auditoría completa**: `doctor` (con `--strict` para código de salida 1 en CI) detecta `config.json` inválido, metadatos dañados, enlaces relativos rotos o con barras invertidas, rutas temporales o locales absolutas (omitiendo bloques de código), tareas inactivas y tareas cerradas con sesiones aún activas.
 
 ## Estructura del archivo
 
@@ -138,13 +139,13 @@ Luego prueba en una sesión nueva:
 | `init` | Crea `tasks/YYYYMMDD_<slug>/`, genera los archivos iniciales, registra opcionalmente la sesión inicial y actualiza `INDEX.md` |
 | `search` | Busca tareas por palabra clave, `--module`, `--status` o `--ref` (incluye notas migradas opcionales en `tasks/<id>/legacy/*.md` salvo con `--no-legacy`) |
 | `checkpoint` | Actualiza estado, changelog, resumen de sesión, evidencia, cabecera de `TASK.md` e `INDEX.md` en una llamada |
-| `setup-rules` | Añade, actualiza o elimina limpiamente la regla gestionada de 2 líneas en `AGENTS.md`, `CLAUDE.md` o `.mdc` |
+| `setup-rules` | Añade, actualiza o elimina limpiamente la regla gestionada de 2 líneas en `AGENTS.md`, `CLAUDE.md`, `.mdc` o carpetas ocultas de reglas (`.claude/`, `.github/`, `.codex/`, `.agents/`) |
 | `log-session` | Añade o actualiza una fila de sesión; usa `--supersede-active` al relevar una tarea interrumpida |
 | `log-change` | Añade una nota de iteración o revisión a `CHANGELOG.md`, fusiona referencias y sincroniza la cabecera de `TASK.md` |
 | `collect` | Copia informes, logs o capturas a `evidence/` e imprime enlaces Markdown relativos |
 | `set-status` | Actualiza estado y resumen, sincroniza la cabecera de `TASK.md`, cierra sesiones activas opcionalmente y revisa enlaces |
-| `doctor` | Audita todo el archivo por metadatos inválidos, riesgos de enlaces, tareas estancadas y sesiones abiertas |
-| `index` | Regenera `<root>/INDEX.md` con marcas de inactividad |
+| `doctor` | Audita todo el archivo por `config.json` o metadatos inválidos, riesgos de enlaces, tareas estancadas y sesiones abiertas (`--strict` sale con código 1) |
+| `index` | Regenera `<root>/INDEX.md` con marcas de inactividad (usa `--save-config` para guardar `--lang` / `--stale-days` en `config.json`) |
 
 ## Etiquetas de idioma personalizadas (`config.json`)
 
