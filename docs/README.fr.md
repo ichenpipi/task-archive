@@ -48,7 +48,7 @@ Installation via [Agent Skills CLI](https://github.com/vercel-labs/skills#instal
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-Ou copiez `skills/task-archive/` (`SKILL.md`, `scripts/task_archive.py` et `locales/`) dans le dossier de skills de votre client :
+Ou copiez `skills/task-archive/` (`SKILL.md`, `scripts/` et `locales/`) dans le dossier de skills de votre client :
 
 | Client | Chemin projet | Chemin global |
 | :--- | :--- | :--- |
@@ -109,11 +109,11 @@ Essayez ensuite dans une nouvelle session :
 
 ## Points forts
 
-- **Zéro dépendance** : Bibliothèque standard Python 3.8+ uniquement (`skills/task-archive/scripts/task_archive.py` et `hooks/session_start.py`).
+- **Zéro dépendance** : Bibliothèque standard Python 3.8+ uniquement (`skills/task-archive/scripts/` et `hooks/session_start.py`).
 - **Multilingue** : 10 langues intégrées (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) couvrant modèles, index, diagnostics, `setup-rules` et hooks `SessionStart`, avec langue par défaut dans `.agent-archive/config.json` et surcharges libres pour toute autre langue.
-- **Une commande par jalon** : `checkpoint` met à jour le statut, complète `CHANGELOG.md`, actualise `SESSIONS.md`, copie les preuves dans `evidence/`, synchronise l'en-tête de `TASK.md`, vérifie les liens et régénère `INDEX.md` en une seule exécution.
+- **Une commande par jalon** : `checkpoint` met à jour le statut, complète `CHANGELOG.md`, actualise `SESSIONS.md`, copie les preuves dans `evidence/`, synchronise l'en-tête de `TASK.md`, vérifie les liens et le formatage Markdown et régénère `INDEX.md` en une seule exécution.
 - **Fonctionne sans ID de session hôte** : Utilise l'ID fourni par le client lorsqu'il existe, ou génère un identifiant court (`YYYYMMDD-<agent>-<6hex>`) réutilisable dans la même session.
-- **Audit global** : `doctor` (avec `--strict` pour sortir avec le code 1 en CI) repère les `config.json` invalides, métadonnées corrompues, liens relatifs cassés ou avec antislashs, chemins temporaires ou absolus locaux (hors blocs de code), tâches inactives et tâches closes ayant encore une session active.
+- **Audit global** : `doctor` (avec `--strict` pour sortir avec le code 1 en CI) repère les `config.json` invalides, métadonnées corrompues, liens relatifs cassés ou avec antislashs, chemins temporaires ou absolus locaux (hors blocs de code), problèmes de formatage Markdown (désactivable via `"markdown_lint": false`), tâches inactives et tâches closes ayant encore une session active.
 
 ## Structure d'une archive
 
@@ -143,8 +143,8 @@ Essayez ensuite dans une nouvelle session :
 | `log-session` | Ajoute ou met à jour une ligne de session ; ajoutez `--supersede-active` lors d'une reprise |
 | `log-change` | Ajoute une note d'itération/revue dans `CHANGELOG.md`, fusionne les références et synchronise l'en-tête `TASK.md` |
 | `collect` | Copie rapports, logs ou captures dans `evidence/` et affiche les liens Markdown relatifs |
-| `set-status` | Met à jour statut et résumé, synchronise l'en-tête `TASK.md`, clôt optionnellement les sessions actives et contrôle les liens |
-| `doctor` | Audite toute l'archive (`config.json` et métadonnées invalides, risques de liens, tâches inactives, sessions non closes ; `--strict` retourne 1) |
+| `set-status` | Met à jour statut et résumé, synchronise l'en-tête `TASK.md`, clôt optionnellement les sessions actives et contrôle les liens et le formatage Markdown |
+| `doctor` | Audite toute l'archive (`config.json` et métadonnées invalides, risques de liens, problèmes de formatage Markdown, tâches inactives, sessions non closes ; `--strict` retourne 1) |
 | `index` | Reconstruit `<root>/INDEX.md` avec indicateurs d'inactivité (utilisez `--save-config` pour enregistrer `--lang` / `--stale-days` dans `config.json`) |
 
 ## Libellés de langue personnalisés (`config.json`)

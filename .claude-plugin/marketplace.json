@@ -8,12 +8,12 @@
   },
   "metadata": {
     "description": "Milestone task handoff, test evidence, and auto-recall across AI sessions",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "plugins": [
     {
       "name": "task-archive",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Checkpoint plans, decisions, and test evidence into .agent-archive/ at each milestone, with automatic session-start recall, search, and health checks.",
       "source": "./",
       "category": "productivity"

@@ -48,7 +48,7 @@ Python 3.8+만 있으면 되며 외부 패키지는 필요 없습니다. 두 설
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-또는 `skills/task-archive/`(`SKILL.md`, `scripts/task_archive.py`, `locales/`)를 클라이언트의 스킬 폴더에 복사하세요.
+또는 `skills/task-archive/`(`SKILL.md`, `scripts/`, `locales/`)를 클라이언트의 스킬 폴더에 복사하세요.
 
 | 클라이언트 | 프로젝트 스킬 경로 | 전역 스킬 경로 |
 | :--- | :--- | :--- |
@@ -109,11 +109,11 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 
 ## 주요 기능
 
-- **외부 의존성 없음**: 순수 Python 3.8+ 표준 라이브러리 구현(`skills/task-archive/scripts/task_archive.py`, `hooks/session_start.py`).
+- **외부 의존성 없음**: 순수 Python 3.8+ 표준 라이브러리 구현(`skills/task-archive/scripts/`, `hooks/session_start.py`).
 - **다국어 지원**: 10개 주요 언어(`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`)를 기본 내장해 템플릿, 인덱스, 진단, `setup-rules`, `SessionStart` 훅 전반에 일관 적용합니다. 기본 언어는 `.agent-archive/config.json`에 저장되며 다른 언어의 커스텀 오버라이드도 지원합니다.
-- **한 번의 명령으로 마일스톤 기록**: `checkpoint` 하나로 상태 변경, `CHANGELOG.md` 추가, `SESSIONS.md` 갱신, `evidence/` 파일 수집, `TASK.md` 헤더 동기화, 링크 검사, `INDEX.md` 재생성을 모두 처리합니다.
+- **한 번의 명령으로 마일스톤 기록**: `checkpoint` 하나로 상태 변경, `CHANGELOG.md` 추가, `SESSIONS.md` 갱신, `evidence/` 파일 수집, `TASK.md` 헤더 동기화, 링크 및 Markdown 서식 검사, `INDEX.md` 재생성을 모두 처리합니다.
 - **호스트 세션 ID가 없어도 동작**: 클라이언트가 세션 ID를 제공하면 그대로 쓰고, 없으면 짧은 폴백 ID(`YYYYMMDD-<agent>-<6hex>`)를 자동 생성해 같은 세션 내에서 재사용합니다.
-- **전체 아카이브 건강 진단**: `doctor`(`--strict` 옵션으로 문제 발견 시 종료 코드 1 반환)가 잘못된 `config.json` / `meta.json`, 깨진 링크 및 백슬래시 상대 경로, 임시/로컬 절대 경로(코드 펜스 제외), 정체된 작업, 종료된 작업에 남아 있는 활성 세션을 한 번에 찾아냅니다.
+- **전체 아카이브 건강 진단**: `doctor`(`--strict` 옵션으로 문제 발견 시 종료 코드 1 반환)가 잘못된 `config.json` / `meta.json`, 깨진 링크 및 백슬래시 상대 경로, 임시/로컬 절대 경로(코드 펜스 제외), Markdown 서식 오류(`config.json`에서 `"markdown_lint": false`로 비활성화 가능), 정체된 작업, 종료된 작업에 남아 있는 활성 세션을 한 번에 찾아냅니다.
 
 ## 아카이브 구조
 
@@ -143,8 +143,8 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | `log-session` | 세션 행 추가 또는 업데이트(인수인계 시 `--supersede-active`로 이전 활성 세션 교체) |
 | `log-change` | `CHANGELOG.md`에 변경/리뷰 항목 추가, 참조 병합 및 `TASK.md` 헤더 동기화 |
 | `collect` | 리포트, 로그, 스크린샷을 `evidence/`로 복사하고 상대 Markdown 링크 출력 |
-| `set-status` | 상태와 요약 업데이트, `TASK.md` 헤더 동기화, 선택적 활성 세션 종료 및 링크 검사 |
-| `doctor` | 아카이브 전체를 감사하여 `config.json`/메타데이터 오류, 링크 위험, 정체 작업, 미종료 세션 보고 (`--strict`는 오류 시 종료 코드 1) |
+| `set-status` | 상태와 요약 업데이트, `TASK.md` 헤더 동기화, 선택적 활성 세션 종료 및 링크·Markdown 서식 검사 |
+| `doctor` | 아카이브 전체를 감사하여 `config.json`/메타데이터 오류, 링크 위험, Markdown 서식 오류, 정체 작업, 미종료 세션 보고 (`--strict`는 오류 시 종료 코드 1) |
 | `index` | `<root>/INDEX.md` 재생성 및 정체 일수 표시 (`--save-config`로 `--lang` / `--stale-days`를 `config.json`에 저장) |
 
 ## 커스텀 언어 라벨 (`config.json`)

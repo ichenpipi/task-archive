@@ -48,7 +48,7 @@ Instale via [Agent Skills CLI](https://github.com/vercel-labs/skills#install-a-s
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-Ou copie `skills/task-archive/` (`SKILL.md`, `scripts/task_archive.py` e `locales/`) para a pasta de skills do seu cliente:
+Ou copie `skills/task-archive/` (`SKILL.md`, `scripts/` e `locales/`) para a pasta de skills do seu cliente:
 
 | Cliente | Caminho da skill no projeto | Caminho global da skill |
 | :--- | :--- | :--- |
@@ -109,11 +109,11 @@ Depois teste em uma nova sessão:
 
 ## Recursos principais
 
-- **Zero dependências**: Apenas biblioteca padrão do Python 3.8+ (`skills/task-archive/scripts/task_archive.py` e `hooks/session_start.py`).
+- **Zero dependências**: Apenas biblioteca padrão do Python 3.8+ (`skills/task-archive/scripts/` e `hooks/session_start.py`).
 - **No seu idioma**: Inclui 10 idiomas nativos (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) cobrindo modelos, índices, diagnósticos, `setup-rules` e hooks `SessionStart`, com padrão por repositório em `.agent-archive/config.json` e personalização para qualquer outro idioma.
-- **Um comando por marco**: `checkpoint` atualiza status, acrescenta `CHANGELOG.md`, atualiza `SESSIONS.md`, copia arquivos para `evidence/`, sincroniza o cabeçalho de `TASK.md`, verifica links e reconstrói `INDEX.md` em uma única chamada.
+- **Um comando por marco**: `checkpoint` atualiza status, acrescenta `CHANGELOG.md`, atualiza `SESSIONS.md`, copia arquivos para `evidence/`, sincroniza o cabeçalho de `TASK.md`, verifica links e formatação Markdown e reconstrói `INDEX.md` em uma única chamada.
 - **Funciona sem ID de sessão do host**: Usa o ID real quando o cliente expõe, ou gera um ID curto (`YYYYMMDD-<agent>-<6hex>`) reutilizável na mesma sessão.
-- **Auditoria completa**: `doctor` (com `--strict` para sair com código 1 em CI) detecta `config.json` inválido, metadados quebrados, links relativos mortos ou com barras invertidas, caminhos temporários ou absolutos locais (pulando blocos de código), tarefas paradas e tarefas encerradas que ainda possuem sessões ativas.
+- **Auditoria completa**: `doctor` (com `--strict` para sair com código 1 em CI) detecta `config.json` inválido, metadados quebrados, links relativos mortos ou com barras invertidas, caminhos temporários ou absolutos locais (pulando blocos de código), problemas de formatação Markdown (desativável com `"markdown_lint": false`), tarefas paradas e tarefas encerradas que ainda possuem sessões ativas.
 
 ## Estrutura do arquivo
 
@@ -143,8 +143,8 @@ Depois teste em uma nova sessão:
 | `log-session` | Adiciona ou atualiza uma linha de sessão; use `--supersede-active` ao assumir uma tarefa interrompida |
 | `log-change` | Acrescenta uma nota de iteração/review ao `CHANGELOG.md`, mescla referências e sincroniza o cabeçalho de `TASK.md` |
 | `collect` | Copia relatórios, logs ou capturas para `evidence/` e imprime links Markdown relativos |
-| `set-status` | Atualiza status e resumo, sincroniza o cabeçalho de `TASK.md`, encerra sessões ativas opcionalmente e checa links |
-| `doctor` | Audita todo o arquivo em busca de `config.json` ou metadados inválidos, riscos de link, tarefas paradas e sessões não encerradas (`--strict` retorna 1) |
+| `set-status` | Atualiza status e resumo, sincroniza o cabeçalho de `TASK.md`, encerra sessões ativas opcionalmente e checa links e formatação Markdown |
+| `doctor` | Audita todo o arquivo em busca de `config.json` ou metadados inválidos, riscos de link, problemas de formatação Markdown, tarefas paradas e sessões não encerradas (`--strict` retorna 1) |
 | `index` | Reconstrói `<root>/INDEX.md` com marcadores de inatividade (use `--save-config` para salvar `--lang` / `--stale-days` em `config.json`) |
 
 ## Rótulos de idioma personalizados (`config.json`)

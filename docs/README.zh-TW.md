@@ -48,7 +48,7 @@ Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/t
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-或將 `skills/task-archive/`（含 `SKILL.md`、`scripts/task_archive.py` 與 `locales/`）複製到對應技能目錄：
+或將 `skills/task-archive/`（含 `SKILL.md`、`scripts/` 與 `locales/`）複製到對應技能目錄：
 
 | 用戶端 | 專案級技能目錄 | 全域技能目錄 |
 | :--- | :--- | :--- |
@@ -109,11 +109,11 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 
 ## 主要功能
 
-- **零外部相依**：純 Python 3.8+ 標準函式庫實作（`skills/task-archive/scripts/task_archive.py` 與 `hooks/session_start.py`）。
+- **零外部相依**：純 Python 3.8+ 標準函式庫實作（`skills/task-archive/scripts/` 與 `hooks/session_start.py`）。
 - **支援多國語言**：內建 10 種主流語言（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`），涵蓋模板、索引、診斷、`setup-rules` 與 `SessionStart` Hook。預設語言會存入 `.agent-archive/config.json`，也能在其中自訂或擴充其他語言。
-- **一條指令完成階段更新**：`checkpoint` 一次搞定改狀態、寫修訂紀錄、更新工作階段摘要、收集報告/截圖、同步 `TASK.md` 標頭、連結檢查與重建 `INDEX.md`。
+- **一條指令完成階段更新**：`checkpoint` 一次搞定改狀態、寫修訂紀錄、更新工作階段摘要、收集報告/截圖、同步 `TASK.md` 標頭、連結與 Markdown 格式檢查及重建 `INDEX.md`。
 - **沒有工作階段 ID 也能用**：用戶端提供 ID 就直接使用；沒有時自動產生短編號（`YYYYMMDD-<agent>-<6hex>`），同一工作階段重複使用不會產生重複列。
-- **全庫健檢**：`doctor` 一次掃出損壞的 `config.json` / `meta.json`、失效或反斜線相對連結、暫存或本機絕對路徑（自動略過程式碼區塊）、長期未更新任務，以及任務已結束但仍處於進行中的殘留工作階段。加上 `--strict` 可在有異常時回傳非零結束碼，方便接入 CI。
+- **全庫健檢**：`doctor` 一次掃出損壞的 `config.json` / `meta.json`、失效或反斜線相對連結、暫存或本機絕對路徑（自動略過程式碼區塊）、封存文件的 Markdown 格式問題（可在 `config.json` 以 `"markdown_lint": false` 關閉）、長期未更新任務，以及任務已結束但仍處於進行中的殘留工作階段。加上 `--strict` 可在有異常時回傳非零結束碼，方便接入 CI。
 
 ## 封存目錄結構
 
@@ -143,8 +143,8 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | `log-session` | 登記或更新工作階段紀錄；新工作階段接手時加上 `--supersede-active` 將舊工作階段標為已接手 |
 | `log-change` | 在 `CHANGELOG.md` 新增修訂或審查紀錄、合併單號並同步 `TASK.md` 標頭 |
 | `collect` | 將報告、日誌或截圖複製到 `evidence/` 並列印相對路徑 Markdown 連結 |
-| `set-status` | 更新狀態與摘要、同步 `TASK.md` 標頭、視需要關閉進行中工作階段並檢查連結 |
-| `doctor` | 掃描整個封存庫，回報 `config.json` / 中繼資料異常、失效連結、停滯任務與未關閉工作階段（`--strict` 有異常時退出 1） |
+| `set-status` | 更新狀態與摘要、同步 `TASK.md` 標頭、視需要關閉進行中工作階段並檢查連結與 Markdown 格式 |
+| `doctor` | 掃描整個封存庫，回報 `config.json` / 中繼資料異常、失效連結、Markdown 格式問題、停滯任務與未關閉工作階段（`--strict` 有異常時退出 1） |
 | `index` | 重建 `<root>/INDEX.md` 並標記停滯天數（加 `--save-config` 可將 `--lang` 與 `--stale-days` 寫入 `config.json`） |
 
 ## 自訂語言文案（`config.json`）

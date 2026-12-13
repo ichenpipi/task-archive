@@ -48,7 +48,7 @@ Install with the [Agent Skills CLI](https://github.com/vercel-labs/skills#instal
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-Or copy `skills/task-archive/` (`SKILL.md`, `scripts/task_archive.py`, and `locales/`) into your client's skills folder:
+Or copy `skills/task-archive/` (`SKILL.md`, `scripts/`, and `locales/`) into your client's skills folder:
 
 | Client | Project skill path | Global skill path |
 | :--- | :--- | :--- |
@@ -109,11 +109,11 @@ Then try this in a new session:
 
 ## What You Get
 
-- **Zero dependencies**: Pure Python 3.8+ standard library (`skills/task-archive/scripts/task_archive.py` and `hooks/session_start.py`).
+- **Zero dependencies**: Pure Python 3.8+ standard library (`skills/task-archive/scripts/` and `hooks/session_start.py`).
 - **Matches your language**: Ships with 10 built-in languages (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) covering templates, indexes, diagnostics, `setup-rules`, and `SessionStart` hooks. Defaults are stored in `.agent-archive/config.json`, with custom overrides for any other language.
-- **One command per milestone**: `checkpoint` updates status, appends `CHANGELOG.md`, updates `SESSIONS.md`, copies files into `evidence/`, refreshes the `TASK.md` header, checks links, and rebuilds `INDEX.md` in one call.
+- **One command per milestone**: `checkpoint` updates status, appends `CHANGELOG.md`, updates `SESSIONS.md`, copies files into `evidence/`, refreshes the `TASK.md` header, checks links and Markdown formatting, and rebuilds `INDEX.md` in one call.
 - **Works without host session IDs**: Uses your client's real conversation ID when exposed, or generates a short fallback ID (`YYYYMMDD-<agent>-<6hex>`) you can reuse within the same session.
-- **Whole-archive health check**: `doctor` (with optional `--strict` CI exit code) finds invalid `config.json`, broken metadata, dead/backslash relative links, temp paths, Windows/macOS/Linux absolute paths (skipping code fences), stalled tasks, and closed tasks that still have an active session.
+- **Whole-archive health check**: `doctor` (with optional `--strict` CI exit code) finds invalid `config.json`, broken metadata, dead/backslash relative links, temp paths, Windows/macOS/Linux absolute paths (skipping code fences), Markdown formatting violations (configurable via `"markdown_lint": false`), stalled tasks, and closed tasks that still have an active session.
 
 ## Archive Layout
 
@@ -143,8 +143,8 @@ Then try this in a new session:
 | `log-session` | Add or update a session row; pass `--supersede-active` when taking over an interrupted task |
 | `log-change` | Append an iteration/review note to `CHANGELOG.md`, merge refs, and sync the `TASK.md` header |
 | `collect` | Copy reports, logs, or screenshots into `evidence/` and print relative Markdown links |
-| `set-status` | Update status and summary, sync `TASK.md` header, optionally close active sessions, and check links |
-| `doctor` | Audit the entire archive for invalid `config.json`, bad metadata, link risks, stalled tasks, and unclosed sessions (`--strict` exits 1 on findings) |
+| `set-status` | Update status and summary, sync `TASK.md` header, optionally close active sessions, and check links and Markdown formatting |
+| `doctor` | Audit the entire archive for invalid `config.json`, bad metadata, link risks, Markdown formatting issues, stalled tasks, and unclosed sessions (`--strict` exits 1 on findings) |
 | `index` | Rebuild `<root>/INDEX.md` with stale-day markers (pass `--save-config` to save `--lang` / `--stale-days` to `config.json`) |
 
 ## Custom Language Labels (`config.json`)

@@ -2,6 +2,18 @@
 
 All notable changes to `task-archive` are documented in this file.
 
+## [1.2.0] - 2026-12-13
+
+### Added
+
+- **Standalone Markdown static linter (`skills/task-archive/scripts/markdown_lint.py`)**: pure Python 3.8+ standard-library linter checking 12 high-signal GFM / default `markdownlint` rules (`MD001`, `MD010`, `MD022`, `MD025`, `MD028`, `MD031`, `MD032`, `MD040`, `MD041`, `MD047`, `MD058`, `MD060`) with YAML frontmatter support, CommonMark fence and blockquote handling, HTML-comment blank semantics, `markdownlint-disable*` directive exemptions, and an optional standalone CLI.
+- **Built-in archive Markdown checks across CLI workflows**: `checkpoint` and `set-status` report localized line-level `MARKDOWN_ISSUES` warnings without blocking milestones; `doctor` audits core task docs under the `markdown_lint` category (deduplicating `TASK.md` `MD041` against `malformed_doc`) and fails with `--strict`. Supports `--no-check-markdown` and `"markdown_lint": false` in `config.json` (with boolean type validation in `doctor`).
+- **Leading H1 heading auto-healing & diagnostics for `TASK.md`**: `sync_task_header` automatically restores a missing `# <Title>` heading above metadata header anchors while preserving custom H1 titles and line endings; `doctor` flags missing leading H1 headings across all 10 built-in languages.
+
+### Changed
+
+- **Self-contained formatting guidance & localized docs**: added concise, language-neutral Markdown formatting rules in `SKILL.md` so standalone Skill and Plugin users get clean Markdown without external host rules; updated all 10 built-in locale catalogs (`locales/*.json`), all 10 READMEs (`README.md`, `docs/README.*.md`), `CONTRIBUTING.md`, and expanded automated tests from 36 to 38 cases.
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

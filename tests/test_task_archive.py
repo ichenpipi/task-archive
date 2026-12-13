@@ -3457,6 +3457,377 @@ class TaskArchiveCliTestCase(unittest.TestCase):
         self.assertIn("- Fake fenced header\n", updated_fenced)
         self.assertIn("(`blocked`)", updated_fenced)
 
+    def test_missing_h1_doctor_detection_and_header_sync_recovery(self) -> None:
+        """
+        Verifies doctor detects a missing leading H1 in TASK.md and header sync restores it cleanly.
+        """
+
+        # 1. Initialize a Chinese task archive and strip the leading H1 from TASK.md
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "zh",
+            "--slug",
+            "h1-recovery",
+            "--title",
+            "修复缓存一致率",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-11",
+        )
+        task_id = "20261211_h1-recovery"
+        task_md = self.archive_root / "tasks" / task_id / "TASK.md"
+        original_text = task_md.read_text(encoding="utf-8")
+        marker_idx = original_text.index("<!-- task-archive:header:start -->")
+        body_note = "正文保留标记：需在恢复首行标题后保持不变。"
+        broken_text = original_text[marker_idx:] + f"\n{body_note}\n"
+        task_md.write_bytes(broken_text.replace("\n", "\r\n").encode("utf-8"))
+
+        # 2. doctor --strict must flag the missing leading H1 as malformed_doc
+        bad_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-11",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertEqual(bad_doc.returncode, 1)
+        self.assertIn(f"[malformed_doc] {task_id}:", bad_doc.stdout)
+        self.assertIn("# <标题>", bad_doc.stdout)
+
+        # 3. Running checkpoint restores line-1 H1 while preserving body and CRLF line endings
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--summary",
+            "同步头部并自动恢复首行标题",
+            "--date",
+            "2026-12-11",
+        )
+        healed_raw = task_md.read_bytes()
+        self.assertIn(b"\r\n", healed_raw)
+        healed_lines = healed_raw.decode("utf-8").splitlines()
+        self.assertEqual(healed_lines[0], "# 修复缓存一致率")
+        self.assertEqual(healed_lines[1], "")
+        self.assertEqual(healed_lines[2], "<!-- task-archive:header:start -->")
+        self.assertIn(body_note, healed_raw.decode("utf-8"))
+
+        # 4. doctor --strict must pass with zero findings after recovery
+        clean_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-11",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", clean_doc.stdout)
+
+        # 5. An existing custom H1 heading must be preserved without duplicating a second H1
+        custom_text = healed_raw.decode("utf-8").replace("\r\n", "\n").replace("# 修复缓存一致率", "# 自定义任务标题", 1)
+        task_md.write_text(custom_text, encoding="utf-8")
+        self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "done",
+            "--date",
+            "2026-12-11",
+        )
+        final_text = task_md.read_text(encoding="utf-8")
+        self.assertTrue(final_text.startswith("# 自定义任务标题\n\n<!-- task-archive:header:start -->"))
+        self.assertEqual(final_text.count("\n# "), 0)
+        self.assertNotIn("# 修复缓存一致率", final_text)
+
+    def test_markdown_lint_checks_exemptions_config_and_dedup(self) -> None:
+        """
+        Verifies built-in Markdown formatting checks across checkpoint, set-status, and doctor,
+        including all 12 rules, markdownlint-disable* directives, TASK.md MD041 deduplication,
+        --no-check-markdown, config.json toggling/validation, and localized messages.
+        """
+
+        # 1. Initialize a Chinese task archive and verify clean starter docs pass with zero Markdown issues
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "zh",
+            "--slug",
+            "md-lint-demo",
+            "--title",
+            "Markdown 规范体检测试",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-13",
+        )
+        task_id = "20261213_md-lint-demo"
+        task_dir = self.archive_root / "tasks" / task_id
+        task_md = task_dir / "TASK.md"
+        changelog_md = task_dir / "CHANGELOG.md"
+
+        clean_cp = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--summary",
+            "初始模板通过检查",
+            "--date",
+            "2026-12-13",
+        )
+        self.assertIn("MARKDOWN_ISSUES=0", clean_cp.stdout)
+
+        # 2. Introduce representative violations across MD001/MD010/MD022/MD025/MD028/MD031/MD032/MD040/MD047/MD058/MD060
+        dirty_task_body = (
+            "# Markdown 规范体检测试\n\n"
+            "<!-- task-archive:header:start -->\n"
+            "- **任务 ID**: `20261213_md-lint-demo`\n"
+            "<!-- task-archive:header:end -->\n\n"
+            "# 多余的一级标题\n\n"
+            "## 二级标题\n"
+            "紧贴标题的正文触发 MD022\n"
+            "- 紧贴正文的列表触发 MD032\n\n"
+            "#### 跳级标题触发 MD001\n\n"
+            "> 第一段引用\n\n"
+            "> 第二段引用触发 MD028\n\n"
+            "紧贴代码块\n"
+            "```\n"
+            "\tcode with tab\n"
+            "```\n\n"
+            "紧贴表格\n"
+            "|ColA| ColB |\n"
+            "| --- | --- |\n"
+            "| 1 | 2 |"
+        )
+        task_md.write_text(dirty_task_body, encoding="utf-8")
+
+        # Strip leading H1 from CHANGELOG.md to verify MD041 runs on non-TASK.md docs
+        changelog_md.write_text("No heading on line 1.\n", encoding="utf-8")
+
+        # checkpoint reports all warnings in Chinese without blocking (exit code 0)
+        cp_warn = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--summary",
+            "检测格式告警",
+            "--date",
+            "2026-12-13",
+        )
+        self.assertEqual(cp_warn.returncode, 0)
+        for expected_rule in (
+            "[markdown:MD001]",
+            "[markdown:MD010]",
+            "[markdown:MD022]",
+            "[markdown:MD025]",
+            "[markdown:MD028]",
+            "[markdown:MD031]",
+            "[markdown:MD032]",
+            "[markdown:MD040]",
+            "[markdown:MD041]",
+            "[markdown:MD047]",
+            "[markdown:MD058]",
+            "[markdown:MD060]",
+        ):
+            self.assertIn(expected_rule, cp_warn.stdout, f"Missing {expected_rule} in checkpoint output")
+
+        self.assertIn("硬 Tab", cp_warn.stdout)
+        self.assertIn("CHANGELOG.md:1", cp_warn.stdout)
+
+        # set-status also warns without blocking, and --no-check-markdown skips the check
+        status_warn = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-13",
+        )
+        self.assertIn("[markdown:MD040]", status_warn.stdout)
+
+        status_skip = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--status",
+            "in_progress",
+            "--no-check-markdown",
+            "--date",
+            "2026-12-13",
+        )
+        self.assertNotIn("MARKDOWN_ISSUES=", status_skip.stdout)
+
+        # doctor --strict fails with [markdown_lint] findings, and --no-check-markdown suppresses them
+        doc_strict = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-13",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertEqual(doc_strict.returncode, 1)
+        self.assertIn(f"[markdown_lint] {task_id}: [MD040] TASK.md:", doc_strict.stdout)
+        self.assertIn(f"[markdown_lint] {task_id}: [MD041] CHANGELOG.md:1", doc_strict.stdout)
+
+        doc_skip = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-13",
+            "--no-check-markdown",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", doc_skip.stdout)
+
+        # 3. Verify TASK.md missing leading H1 is reported only once under malformed_doc (not duplicated as MD041)
+        changelog_md.write_text("# Changelog\n\n- Ready.\n", encoding="utf-8")
+        task_md.write_text(
+            "<!-- task-archive:header:start -->\n"
+            "- **任务 ID**: `20261213_md-lint-demo`\n"
+            "<!-- task-archive:header:end -->\n\n"
+            "## 1. 目标与约束\n\n"
+            "正文正常。\n",
+            encoding="utf-8",
+        )
+        dedup_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-13",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn(f"[malformed_doc] {task_id}:", dedup_doc.stdout)
+        self.assertNotIn("[MD041] TASK.md:", dedup_doc.stdout)
+
+        # 4. Verify wrapped list continuations, nested list quotes, quoted lists, and markdownlint-disable* directives
+        task_md.write_text(
+            "# Markdown 规范体检测试\n\n"
+            "<!-- task-archive:header:start -->\n"
+            "- **任务 ID**: `20261213_md-lint-demo`\n"
+            "<!-- task-archive:header:end -->\n\n"
+            "- Wrapped unordered list item that continues\n"
+            "  on an indented second line.\n"
+            "  - Nested bullet with\n"
+            "    indented continuation line.\n"
+            "  > Nested blockquote inside list item.\n\n"
+            "10. Ordered list item that wraps\n"
+            "    onto an indented continuation.\n\n"
+            "> - Quoted list item with\n"
+            ">   wrapped continuation line.\n\n"
+            "<!-- markdownlint-disable-next-line fenced-code-language -->\n"
+            "```\n"
+            "plain block\n"
+            "```\n\n"
+            "<!-- markdownlint-disable MD010 -->\n"
+            "```text\n"
+            "\tallowed tab\n"
+            "```\n"
+            "<!-- markdownlint-enable MD010 -->\n",
+            encoding="utf-8",
+        )
+        exempt_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-13",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", exempt_doc.stdout)
+
+        # Verify an indented fence tightly following a list item reports only MD031 without false MD032
+        task_md.write_text(
+            "# Markdown 规范体检测试\n\n"
+            "<!-- task-archive:header:start -->\n"
+            "- **任务 ID**: `20261213_md-lint-demo`\n"
+            "<!-- task-archive:header:end -->\n\n"
+            "- Item:\n"
+            "  ```sh\n"
+            "  echo ok\n"
+            "  ```\n",
+            encoding="utf-8",
+        )
+        tight_fence_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-13",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("FINDINGS=1", tight_fence_doc.stdout)
+        self.assertIn("[MD031] TASK.md:8", tight_fence_doc.stdout)
+        self.assertNotIn("[MD032]", tight_fence_doc.stdout)
+
+        # 5. Verify config.json markdown_lint=false disables checks and non-boolean values fail config validation
+        task_md.write_text(dirty_task_body, encoding="utf-8")
+        cfg_path = self.archive_root / "config.json"
+        cfg_path.write_text('{"lang": "zh", "markdown_lint": false}\n', encoding="utf-8")
+        cfg_disabled_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-13",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", cfg_disabled_doc.stdout)
+
+        cfg_disabled_cp = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            task_id,
+            "--summary",
+            "配置关闭后跳过检查",
+            "--date",
+            "2026-12-13",
+        )
+        self.assertNotIn("MARKDOWN_ISSUES=", cfg_disabled_cp.stdout)
+
+        cfg_path.write_text('{"lang": "en", "markdown_lint": "false"}\n', encoding="utf-8")
+        bad_cfg_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-13",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("[invalid_config] config.json:", bad_cfg_doc.stdout)
+        self.assertIn("markdown_lint must be a boolean", bad_cfg_doc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

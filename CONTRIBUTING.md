@@ -4,7 +4,7 @@ Contributions are welcome, especially new language packs, bug reports, and cross
 
 ## Core Design Principles
 
-- **Zero third-party dependencies**: keep `skills/task-archive/scripts/task_archive.py` and `hooks/session_start.py` on the Python 3.8+ standard library.
+- **Zero third-party dependencies**: keep `skills/task-archive/scripts/` (`task_archive.py`, `markdown_lint.py`) and `hooks/session_start.py` on the Python 3.8+ standard library.
 - **Standalone Skill guarantee**: `skills/task-archive/` must stay 100% self-contained with no runtime dependency on outer plugin manifests or hooks.
 - **Cross-platform safety**: preserve UTF-8 encoding, LF line endings, and compatibility across Linux, macOS, and Windows.
 

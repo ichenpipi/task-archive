@@ -48,7 +48,7 @@ Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/t
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-或者直接把 `skills/task-archive/`（含 `SKILL.md`、`scripts/task_archive.py` 与 `locales/`）复制到对应目录：
+或者直接把 `skills/task-archive/`（含 `SKILL.md`、`scripts/` 与 `locales/`）复制到对应目录：
 
 | 客户端 | 项目级技能目录 | 全局技能目录 |
 | :--- | :--- | :--- |
@@ -109,11 +109,11 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 
 ## 主要功能
 
-- **零依赖**：纯 Python 3.8+ 标准库实现（`skills/task-archive/scripts/task_archive.py` 与 `hooks/session_start.py`）。
+- **零依赖**：纯 Python 3.8+ 标准库实现（`skills/task-archive/scripts/` 与 `hooks/session_start.py`）。
 - **跟着你的语言走**：内置 10 种主流语言（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`），覆盖文档模板、索引、诊断、`setup-rules` 与 `SessionStart` Hook。首次指定后自动记进 `.agent-archive/config.json`，也能在里面自定义或扩展其他语言。
-- **一条命令记完一个阶段**：`checkpoint` 一次搞定改状态、记变更、刷新会话摘要、收集报告/截图、同步 `TASK.md` 顶部状态、查断链和更新 `INDEX.md`。
+- **一条命令记完一个阶段**：`checkpoint` 一次搞定改状态、记变更、刷新会话摘要、收集报告/截图、同步 `TASK.md` 顶部状态、查断链与 Markdown 格式规范和更新 `INDEX.md`。
 - **拿不到会话 ID 也能用**：客户端给了会话 ID 就直接用；没给时自动生成短编号（`YYYYMMDD-<agent>-<6hex>`），同一会话复用不会重复刷行。
-- **全库体检**：`doctor` 一次扫出损坏的 `config.json` / `meta.json`、断链或反斜杠相对路径、临时目录或本机绝对路径（自动跳过代码块）、长期未更新的活跃任务，以及任务已结束但还标着“活跃中”的残留会话。加 `--strict` 可在查出问题时返回非零退出码，方便接入 CI。
+- **全库体检**：`doctor` 一次扫出损坏的 `config.json` / `meta.json`、断链或反斜杠相对路径、临时目录或本机绝对路径（自动跳过代码块）、归档文档的 Markdown 格式问题（可在 `config.json` 中用 `"markdown_lint": false` 关闭）、长期未更新的活跃任务，以及任务已结束但还标着“活跃中”的残留会话。加 `--strict` 可在查出问题时返回非零退出码，方便接入 CI。
 
 ## 归档目录结构
 
@@ -143,8 +143,8 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | `log-session` | 登记或更新会话记录；新会话接手时加 `--supersede-active` 把旧会话标成“已接替” |
 | `log-change` | 向 `CHANGELOG.md` 追加修订或复审记录、合并单号并同步 `TASK.md` 头部 |
 | `collect` | 把报告、日志或截图复制到 `evidence/` 并打印相对路径 Markdown 链接 |
-| `set-status` | 修改状态和摘要、同步 `TASK.md` 头部、可选关闭活跃会话并检查链接 |
-| `doctor` | 扫描整个归档库，列出 `config.json` / 元数据异常、断链、停滞任务和未关闭会话（加 `--strict` 有问题时退出 1） |
+| `set-status` | 修改状态和摘要、同步 `TASK.md` 头部、可选关闭活跃会话并检查链接与 Markdown 格式 |
+| `doctor` | 扫描整个归档库，列出 `config.json` / 元数据异常、断链、Markdown 格式问题、停滞任务和未关闭会话（加 `--strict` 有问题时退出 1） |
 | `index` | 重建 `<root>/INDEX.md` 并标注停滞天数（加 `--save-config` 可把 `--lang` 和 `--stale-days` 写入 `config.json`） |
 
 ## 自定义语言文案（`config.json`）

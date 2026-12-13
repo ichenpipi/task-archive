@@ -48,7 +48,7 @@ Python 3.8+ のみで動作し、外部パッケージは不要です。どち�
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-または `skills/task-archive/`（`SKILL.md`、`scripts/task_archive.py`、`locales/`）をお使いのクライアントのスキルディレクトリへコピーします。
+または `skills/task-archive/`（`SKILL.md`、`scripts/`、`locales/`）をお使いのクライアントのスキルディレクトリへコピーします。
 
 | クライアント | プロジェクト単位のスキルパス | グローバルスキルパス |
 | :--- | :--- | :--- |
@@ -109,11 +109,11 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 
 ## 主な機能
 
-- **依存ゼロ**：Python 3.8+ 標準ライブラリのみで実装（`skills/task-archive/scripts/task_archive.py` と `hooks/session_start.py`）。
+- **依存ゼロ**：Python 3.8+ 標準ライブラリのみで実装（`skills/task-archive/scripts/` と `hooks/session_start.py`）。
 - **多言語対応**：10 言語（`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`）を標準内蔵し、テンプレート・索引・診断・`setup-rules`・`SessionStart` フックを一貫してローカライズ。`.agent-archive/config.json` でデフォルト保存および他言語のカスタム上書きも可能です。
-- **1 コマンドでマイルストーン更新**：`checkpoint` 1 回でステータス変更、`CHANGELOG.md` 追記、`SESSIONS.md` 更新、`evidence/` 収集、`TASK.md` ヘッダ同期、リンク検査、`INDEX.md` 再生成をまとめて実行します。
+- **1 コマンドでマイルストーン更新**：`checkpoint` 1 回でステータス変更、`CHANGELOG.md` 追記、`SESSIONS.md` 更新、`evidence/` 収集、`TASK.md` ヘッダ同期、リンクおよび Markdown 形式検査、`INDEX.md` 再生成をまとめて実行します。
 - **ホストのセッション ID 不要でも動作**：クライアントから ID を取得できればそのまま使い、取得できない場合は短縮 ID（`YYYYMMDD-<agent>-<6hex>`）を自動発行して同一セッション内で再利用できます。
-- **アーカイブ全体の健全性診断**：`doctor`（`--strict` で問題検出時に終了コード 1）で不正な `config.json` / `meta.json`、リンク切れやバックスラッシュ相対パス、一時パスやローカル絶対パス（コードブロック除外）、滞留タスク、クローズ済みタスクに残るアクティブセッションを一括検出します。
+- **アーカイブ全体の健全性診断**：`doctor`（`--strict` で問題検出時に終了コード 1）で不正な `config.json` / `meta.json`、リンク切れやバックスラッシュ相対パス、一時パスやローカル絶対パス（コードブロック除外）、Markdown 形式エラー（`config.json` の `"markdown_lint": false` で無効化可能）、滞留タスク、クローズ済みタスクに残るアクティブセッションを一括検出します。
 
 ## ディレクトリ構成
 
@@ -143,8 +143,8 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | `log-session` | セッション行を追加・更新。引き継ぎ時は `--supersede-active` で旧アクティブセッションを自動置換 |
 | `log-change` | `CHANGELOG.md` に変更・レビュー記録を追記し、チケット参照を統合して `TASK.md` ヘッダを同期 |
 | `collect` | レポート・ログ・スクリーンショットを `evidence/` にコピーし、相対 Markdown リンクを出力 |
-| `set-status` | ステータスと要約を更新し、`TASK.md` ヘッダ同期・任意のセッション終了・リンク検査を実行 |
-| `doctor` | アーカイブ全体を検査し、`config.json` / メタデータ異常・リンク問題・滞留タスク・未終了セッションを一覧化（`--strict` で異常時終了コード 1） |
+| `set-status` | ステータスと要約を更新し、`TASK.md` ヘッダ同期・任意のセッション終了・リンクおよび Markdown 形式検査を実行 |
+| `doctor` | アーカイブ全体を検査し、`config.json` / メタデータ異常・リンク問題・Markdown 形式エラー・滞留タスク・未終了セッションを一覧化（`--strict` で異常時終了コード 1） |
 | `index` | `<root>/INDEX.md` を再生成し滞留日数を付与（`--save-config` で `--lang` / `--stale-days` を `config.json` に保存） |
 
 ## カスタム言語ラベル（`config.json`）
