@@ -5,7 +5,7 @@
 
 # task-archive
 
-Mémoire de tâches persistante pour agents IA — enregistrez plans, décisions et preuves à chaque jalon afin que toute nouvelle session reprenne exactement là où vous vous êtes arrêté.
+Mémoire de tâches persistante pour agents IA : enregistrez plans, décisions et preuves à chaque jalon afin que toute nouvelle session reprenne exactement là où vous vous êtes arrêté.
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | Français | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -16,21 +16,33 @@ Mémoire de tâches persistante pour agents IA — enregistrez plans, décisions
 
 </div>
 
-`task-archive` enregistre plans, révisions, pointeurs de session et preuves de test dans `.agent-archive/` à chaque jalon naturel. Vous pouvez l'installer comme **Agent Skill autonome** ou comme **Plugin complet** (avec rappel automatique au démarrage dans Antigravity, Claude Code, Codex, WorkBuddy et Cursor).
+`task-archive` enregistre plans, historique des révisions, pointeurs de session et preuves de vérification dans un dossier local `.agent-archive/` à chaque jalon naturel. Vous pouvez l'installer en **Plugin complet** (recommandé, avec rappel automatique au démarrage sur Antigravity, Claude Code, Codex, WorkBuddy et Cursor) ou en **Agent Skill autonome**.
 
-## Pourquoi l'utiliser ?
+## Pourquoi la compaction et la mémoire intégrées ne suffisent pas
 
-Les vraies sessions IA se terminent rarement par un bilan propre. Quand le contexte dérive ou que les priorités changent, on ferme l'onglet et on ouvre un nouveau chat, en perdant les plans en cours, les pistes déjà écartées et les rapports stockés dans des dossiers temporaires.
+Sur une tâche en plusieurs étapes avec un agent IA, deux situations reviennent sans cesse : la conversation s'allonge et dérive, ou une autre priorité vous interrompt. La plupart du temps, vous fermez l'onglet et ouvrez un nouveau chat sans demander de bilan. Le plan validé, les contraintes découvertes et les rapports laissés dans des dossiers temporaires disparaissent, et la session suivante retombe dans les mêmes impasses qu'hier.
 
-`task-archive` règle trois irritants quotidiens :
+Les fonctions natives des clients couvrent chacune un besoin différent :
 
-1. **Fonctionne même si vous quittez en cours de session** : Écrit aux vrais jalons (plan validé, retours de revue corrigés, tests passés) sans attendre de commande de clôture. Lorsqu'une nouvelle session reprend la tâche, elle vérifie le code réel et marque l'ancienne session active comme `superseded`.
-2. **Un dossier par tâche, sans liens temporaires cassés** : Regroupe spécification vivante (`TASK.md`), historique (`CHANGELOG.md`), index des sessions (`SESSIONS.md`) et rapports/captures (`evidence/`), et alerte si un document pointe encore vers `%TEMP%`, `/tmp` ou un fichier manquant.
-3. **Les nouvelles sessions se souviennent du travail passé** : Maintient un `INDEX.md` racine (signalant les tâches `draft` / `in_progress` sans mise à jour depuis 7+ jours), propose une recherche rapide `search` et injecte automatiquement un résumé `SessionStart` en mode plugin.
+- **Compaction du contexte (`Compact`)** : Ressemble à un compte rendu de réunion. Elle garde généralement la liste des fichiers modifiés, tout en perdant les raisons d'un rejet ou la contrainte qui a fait échouer la première piste.
+- **Mémoire globale** : Pratique pour vos préférences transverses (langue, style), mais inadaptée au plan par étapes, aux dépendances et aux captures de vérification d'une tâche précise.
+- **Panneaux Plan ou Artifact intégrés** : Liés à une session ou à un seul client. Changez de chat ou passez d'Antigravity à Claude Code, Codex ou Cursor, et le contexte reste bloqué.
 
-## Aperçu concret
+> **Idée clé : traitez chaque tour comme s'il pouvait être le dernier de la session.**
 
-Lorsque vous ouvrez une nouvelle session dans un projet contenant `.agent-archive/`, le plugin injecte automatiquement ce résumé compact :
+`task-archive` fonctionne comme une sauvegarde automatique (checkpoint) dans un jeu. Dès qu'un jalon est atteint (plan validé, revue intégrée, tests réussis ou impasse écartée), l'agent enregistre l'état et les décisions dans `.agent-archive/` au sein de votre espace de travail.
+
+![Sessions classiques contre sauvegarde automatique par jalons task-archive](../assets/workflow-compare.png)
+
+## Comment se déroule une reprise entre sessions
+
+1. **Planifier et sauvegarder en continu** : Lors d'un `/plan` ou d'une tâche en plusieurs étapes, l'agent crée un dossier dans `.agent-archive/tasks/YYYYMMDD_<slug>/`, note objectifs, contraintes et étapes dans `TASK.md`, consigne les révisions et pistes écartées dans `CHANGELOG.md`, et copie rapports ou captures dans `evidence/`.
+2. **Fermer le chat sans résumé forcé** : Si le contexte dérive ou que vous changez de sujet, fermez la session telle quelle. Le dernier jalon est déjà sur disque.
+3. **Rappel automatique dans la session suivante (ou un autre client)** : Ouvrez un nouveau chat dans le même projet, même depuis un autre client équipé du Plugin : `SessionStart` injecte un bref résumé des tâches ouvertes. Mentionnez simplement le module sans donner de chemin : l'agent lit `TASK.md` et `CHANGELOG.md`, vérifie l'état actuel des fichiers avant d'agir, marque la session interrompue comme `superseded` et reprend le fil.
+
+![Structure de l'archive et rappel automatique SessionStart](../assets/session-handoff-preview.png)
+
+Voici le résumé exact ajouté par le Plugin lorsqu'un dossier `.agent-archive/` est présent :
 
 ```text
 [task-archive] Archive détectée dans `.agent-archive/` (2 en cours/brouillon/bloquées, 3 terminées, 0 abandonnées/archivées).
@@ -41,11 +53,64 @@ Avant de déboguer, modifier ou relire un module lié, consultez `.agent-archive
 Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
+## Fonctionnalités clés
+
+### 1. Rappel automatique par tâche sans mention manuelle
+
+Les notes manuelles échouent dès qu'on oublie de les citer avec `@` deux jours plus tard. Avec le Plugin, chaque nouvelle session charge uniquement une courte liste de tâches ouvertes au lieu d'injecter des dizaines de tâches terminées. Dès que vous déboguez, modifiez, concevez ou relisez un module, l'agent consulte d'abord `.agent-archive/` (y compris les décisions de tâches terminées), vérifie l'état réel et poursuit.
+
+### 2. Silencieux au repos, portable entre clients et langues
+
+Les questions ponctuelles et micro-retouches ne déclenchent rien ; seuls `/plan`, le travail par étapes, les cycles de revue ou les ajustements qui s'étendent créent ou mettent à jour une archive. Dans un projet sans `.agent-archive/`, le hook `SessionStart` renvoie `{}` en silence avec zéro token consommé, et les sous-agents Antigravity sont filtrés automatiquement.
+
+Chaque archive étant composée de simple Markdown et JSON en local (hors gestion de versions par défaut), vous pouvez planifier dans Antigravity aujourd'hui et terminer dans Claude Code, Codex, WorkBuddy ou Cursor demain. Modèles, index, diagnostics et hooks sont fournis en 10 langues (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) et personnalisables via `config.json`.
+
+### 3. Hygiène intégrée pour garder des archives fiables
+
+Des notes IA libres accumulent vite liens morts, chemins temporaires, statuts figés et erreurs de mise en forme. `checkpoint` vérifie chaque sauvegarde et `doctor` audite toute l'archive :
+
+- Signale les `config.json` / `meta.json` invalides, les liens cassés ou avec antislashs, les chemins `/tmp`, `%TEMP%` et chemins absolus locaux (hors blocs de code), ainsi que les erreurs Markdown (désactivable via `"markdown_lint": false`).
+- Repère les fichiers orphelins ou trop lourds dans `evidence/`, les tâches inactives au-delà du seuil (7 jours par défaut), les tâches closes gardant une session active et les références citées dans `TASK.md` absentes de `meta.refs`.
+- Répare sereinement les défauts courants avec `doctor --fix` (aperçu `--dry-run` et option `--prune-orphaned-evidence`), et garde les archives volumineuses lisibles grâce à `list`, `stats` et au pliage mensuel `<details>` dans `INDEX.md`.
+
 ## Installation
 
 Nécessite Python 3.8+ sans aucune dépendance externe. Les deux modes utilisent le même script principal.
 
-### Option A : Skill seule (compatible avec tout agent prenant en charge `SKILL.md`)
+Si vous préférez éviter la configuration manuelle, collez simplement l'URL GitHub de ce dépôt dans votre agent IA et demandez-lui d'installer le Plugin complet en suivant ce README.
+
+### Option A : Plugin complet (Recommandé, ajoute le rappel automatique `SessionStart`)
+
+Une fois installé comme plugin, chaque nouvelle session vérifie automatiquement la présence de `.agent-archive/` :
+
+- **Archive trouvée** : injecte un résumé compact (jusqu'à 8 tâches ouvertes, décompte des tâches terminées/closes et alertes sur dossiers corrompus), avec prise en charge des sous-dossiers Git/SVN/Hg/Perforce/UE et des espaces de travail multi-racines.
+- **Aucune archive** : retourne silencieusement `{}` sans consommer de tokens.
+
+Configuration par client :
+
+| Client | Configuration du plugin |
+| :--- | :--- |
+| **Antigravity** | Placez le dépôt dans `~/.gemini/config/plugins/task-archive/` ou `<repo>/.agents/plugins/task-archive/` (utilise `plugin.json`, `hooks.json`, `rules/AGENTS.md` et `skills/`). |
+| **Claude Code / WorkBuddy** | Ajoutez ce dépôt comme marketplace de plugins (par ex. `/plugin marketplace add ichenpipi/task-archive` puis `/plugin install task-archive@task-archive` dans Claude Code) ou enregistrez `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` (charge `skills/` et `hooks/claude-codex-hooks.json`). |
+| **Codex** | Installez ce dépôt en tant que dossier plugin Codex via `.codex-plugin/plugin.json` (charge `skills/` et `hooks/claude-codex-hooks.json`). |
+| **Cursor** | Installez le plugin via `.cursor-plugin/plugin.json` (charge `skills/` et `hooks/cursor-hooks.json`), ou installez la Skill (Option B) puis exécutez `setup-rules --target .cursor/rules/task-archive.mdc` pour activer le rappel permanent, avec `.cursor/hooks.json` en option ci-dessous. |
+
+Exemple optionnel de `.cursor/hooks.json` (Cursor impose `"version": 1` et `"sessionStart"` en camelCase ; utilisez `python3` sur macOS/Linux si besoin et `/` ou `\\` dans les chemins JSON sous Windows) :
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
+      }
+    ]
+  }
+}
+```
+
+### Option B : Skill seule (Léger, compatible avec tout agent prenant en charge `SKILL.md`)
 
 Installation via [Agent Skills CLI](https://github.com/vercel-labs/skills#install-a-skill) (Node.js 22.20+) :
 
@@ -63,37 +128,6 @@ Ou copiez `skills/task-archive/` (`SKILL.md`, `scripts/` et `locales/`) dans le 
 
 `skills/task-archive/` est entièrement autonome et ne dépend d'aucun fichier externe de plugin ou de hook.
 
-### Option B : Plugin complet (ajoute le rappel automatique `SessionStart`)
-
-Une fois installé comme plugin, chaque nouvelle session vérifie automatiquement la présence de `.agent-archive/` :
-
-- **Archive trouvée** : injecte un résumé compact (jusqu'à 8 tâches ouvertes, décompte des tâches terminées/closes et alertes sur dossiers corrompus), avec prise en charge des sous-dossiers Git/SVN/Hg/Perforce/UE et des espaces de travail multi-racines.
-- **Aucune archive** : retourne silencieusement `{}` sans consommer de tokens.
-
-Configuration par client :
-
-| Client | Configuration du plugin |
-| :--- | :--- |
-| **Antigravity** | Placez le dépôt dans `~/.gemini/config/plugins/task-archive/` ou `<repo>/.agents/plugins/task-archive/` (utilise `plugin.json`, `hooks.json`, `rules/AGENTS.md` et `skills/`). |
-| **Claude Code / WorkBuddy** | Ajoutez ce dépôt comme marketplace de plugins (par ex. `/plugin marketplace add ichenpipi/task-archive` puis `/plugin install task-archive@task-archive` dans Claude Code) ou enregistrez `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` (charge `skills/` et `hooks/claude-codex-hooks.json`). |
-| **Codex** | Installez ce dépôt en tant que dossier plugin Codex via `.codex-plugin/plugin.json` (charge `skills/` et `hooks/claude-codex-hooks.json`). |
-| **Cursor** | Installez le plugin via `.cursor-plugin/plugin.json` (charge `skills/` et `hooks/cursor-hooks.json`), ou installez la Skill (Option A) puis exécutez `setup-rules --target .cursor/rules/task-archive.mdc` pour activer le rappel permanent, avec `.cursor/hooks.json` en option ci-dessous. |
-
-Exemple optionnel de `.cursor/hooks.json` (Cursor impose `"version": 1` et `"sessionStart"` en camelCase ; utilisez `python3` sur macOS/Linux si besoin et `/` ou `\\` dans les chemins JSON sous Windows) :
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "sessionStart": [
-      {
-        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
-      }
-    ]
-  }
-}
-```
-
 ### Vérifier l'installation
 
 Remplacez `<skill directory>` par votre dossier installé de la skill `task-archive`, et `python` par `python3` ou `py -3` selon votre environnement :
@@ -102,7 +136,7 @@ Remplacez `<skill directory>` par votre dossier installé de la skill `task-arch
 python -B "<skill directory>/scripts/task_archive.py" --help
 ```
 
-Essayez ensuite dans une nouvelle session :
+Une fois installé, inutile de mémoriser les options CLI. Continuez à travailler normalement avec `/plan`, vos analyses ou vos revues : l'agent sauvegarde à chaque jalon. Pour enregistrer manuellement à tout moment, mentionnez `task-archive` ou essayez dans une nouvelle session :
 
 > Vérifie `.agent-archive/` pour des notes existantes sur ce module, ou crée une archive de tâche avant de commencer.
 
@@ -111,14 +145,6 @@ Essayez ensuite dans une nouvelle session :
 1. **Déclencheur Skill (`SKILL.md`)** : Zéro configuration. Se déclenche dès que `.agent-archive/` existe avant un débogage, refactoring, design ou revue, tout en ignorant les questions rapides.
 2. **Règle projet guidée sur 2 lignes (`setup-rules`)** : Idéal en mode Skill seule. Avec votre accord, ajoute un rappel géré de 2 lignes encadré par des marqueurs HTML dans `AGENTS.md`, `CLAUDE.md` ou `.cursor/rules/task-archive.mdc` (`--dry-run`, `--gitignore`, `--remove`).
 3. **Hook `SessionStart` (+ règles intégrées sur Antigravity)** : Idéal en mode Plugin. Affiche automatiquement les tâches ouvertes au démarrage sans modifier les fichiers du projet ; Antigravity charge également `rules/AGENTS.md`.
-
-## Points forts
-
-- **Zéro dépendance** : Bibliothèque standard Python 3.8+ uniquement (`skills/task-archive/scripts/` et `hooks/session_start.py`).
-- **Multilingue** : 10 langues intégrées (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`) couvrant modèles, index, diagnostics, `setup-rules` et hooks `SessionStart`, avec langue par défaut dans `.agent-archive/config.json` et surcharges libres pour toute autre langue.
-- **Une commande par jalon** : `checkpoint` met à jour le statut, complète `CHANGELOG.md`, actualise `SESSIONS.md`, copie les preuves dans `evidence/`, synchronise l'en-tête de `TASK.md`, vérifie les liens et le formatage Markdown et régénère `INDEX.md` en une seule exécution.
-- **Fonctionne sans ID de session hôte** : Utilise l'ID fourni par le client lorsqu'il existe, ou génère un identifiant court (`YYYYMMDD-<agent>-<6hex>`) réutilisable dans la même session.
-- **Audit global** : `doctor` (avec `--strict` pour sortir avec le code 1 en CI) repère les `config.json` invalides, métadonnées corrompues, liens relatifs cassés ou avec antislashs, chemins temporaires ou absolus locaux (hors blocs de code), problèmes de formatage Markdown (désactivable via `"markdown_lint": false`), tâches inactives et tâches closes ayant encore une session active.
 
 ## Structure d'une archive
 
@@ -136,6 +162,13 @@ Essayez ensuite dans une nouvelle session :
             ├── reports/
             └── screenshots/
 ```
+
+Chaque dossier de tâche rassemble tout ce qu'il faut pour une reprise à froid :
+
+- **`TASK.md`** : Spécification vivante regroupant objectifs, contexte vérifié, plan, avancement, pistes écartées et commandes de vérification.
+- **`CHANGELOG.md`** : Journal chronologique des révisions du plan, corrections de revue et raisons des décisions.
+- **`SESSIONS.md`** : Index léger des sessions (détecté automatiquement via les variables d'environnement hôtes, ou identifiant réutilisable `YYYYMMDD-<agent>-<6hex>`), sans copier les transcriptions complètes.
+- **`evidence/`** : Rapports, journaux et captures référencés par chemins relatifs afin d'éviter tout lien mort après nettoyage des dossiers temporaires.
 
 ## Commandes CLI
 

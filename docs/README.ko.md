@@ -5,7 +5,7 @@
 
 # task-archive
 
-AI 에이전트를 위한 세션 간 작업 메모리 — 주요 마일스톤마다 계획, 의사결정, 증적을 저장해 언제 닫고 새 채팅을 열어도 바로 이어갈 수 있습니다.
+AI 에이전트를 위한 세션 간 작업 메모리: 주요 마일스톤마다 계획, 의사결정, 증적을 저장해 언제 닫고 새 채팅을 열어도 바로 이어갈 수 있습니다.
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | 한국어 | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -16,21 +16,33 @@ AI 에이전트를 위한 세션 간 작업 메모리 — 주요 마일스톤마
 
 </div>
 
-`task-archive`는 계획, 변경 이력, 세션 포인터, 테스트 증적을 마일스톤마다 `.agent-archive/`에 저장합니다. **단독 Agent Skill**로 설치하거나 **전체 Plugin**(Antigravity, Claude Code, Codex, WorkBuddy, Cursor에서 세션 시작 시 자동 알림 지원)으로 설치할 수 있습니다.
+설치 방식은 두 가지입니다. **전체 Plugin** (권장: Antigravity, Claude Code, Codex, WorkBuddy, Cursor에서 새 세션 시작 시 진행 중인 작업을 자동 알림) 또는 **단독 Agent Skill** (`SKILL.md`를 지원하는 모든 Agent 공용)로 설치할 수 있습니다.
 
-## 왜 필요한가요?
+## 기본 컨텍스트 압축과 Memory만으로 부족한 이유
 
-실제 AI 세션은 "마무리 요약해 줘"로 깔끔하게 끝나는 경우가 드뭅니다. 컨텍스트가 길어지거나 우선순위가 바뀌면 탭을 닫고 새 대화를 시작하게 되고, 그사이 정리한 계획, 이미 배제한 시도, 임시 폴더의 테스트 리포트가 함께 사라집니다.
+AI 에이전트와 복잡한 작업을 진행하다 보면 대화가 길어져 방향이 흐트러지거나 다른 급한 업무가 끼어들곤 합니다. 대부분 마무리 요약을 요청하지 않은 채 탭을 닫고 새 채팅을 엽니다. 그러면 합의했던 계획과 확인한 제약 조건, 임시 폴더의 검증 리포트가 끊기고, 다음 세션에서 어제 이미 배제한 방식을 그대로 다시 시도하게 됩니다.
 
-`task-archive`는 세 가지 일상적인 불편을 해결합니다.
+클라이언트 기본 기능은 각자 담당하는 층위가 다릅니다.
 
-1. **중간에 멈춰도 맥락 유지**: 종료 시점 요약을 기다리지 않고 계획 합의, 리뷰 반영, 테스트 통과 같은 실제 마일스톤에서 바로 기록합니다. 새 세션이 이어받을 때는 실제 코드를 먼저 확인한 뒤 이전 활성 세션을 `superseded`로 표시합니다.
-2. **작업별 단일 폴더, 깨진 임시 링크 방지**: 작업 명세(`TASK.md`), 변경 이력(`CHANGELOG.md`), 세션 목록(`SESSIONS.md`), 리포트·스크린샷(`evidence/`)을 한 폴더에 보관하고 `%TEMP%`, `/tmp`, 깨진 상대 경로가 남아 있으면 경고합니다.
-3. **새 세션이 과거 작업을 기억**: 루트 `INDEX.md`를 자동 유지(`draft` / `in_progress` 작업이 7일 이상 업데이트되지 않으면 정체 일수 표시)하고 빠른 `search` 명령을 제공합니다. 플러그인 설치 시 세션 시작마다 미완료 작업 요약을 자동 주입합니다.
+- **컨텍스트 압축 (`Compact`)**: 긴 회의록에 가깝습니다. 바뀐 파일 목록은 남더라도 왜 특정 방안을 버렸는지, 어떤 제약 때문에 막혔는지 같은 핵심 맥락이 빠지기 쉽습니다.
+- **전역 Memory**: 응답 언어와 스타일 같은 프로젝트 공통 개인 취향에는 맞지만, 개별 작업의 단계별 계획, 의존 관계, 검증 스크린샷을 담기에는 적합하지 않습니다.
+- **내장 Plan / Artifact 패널**: 단일 세션이나 단일 클라이언트에 묶여 있어 채팅을 바꾸거나 Antigravity에서 Claude Code, Codex, Cursor로 이동하면 맥락이 이어지지 않습니다.
 
-## 실제 동작 예시
+> **핵심 원칙: 모든 턴을 언제든 멈출 수 있는 마지막 턴처럼 다룹니다.**
 
-`.agent-archive/`가 있는 프로젝트에서 새 세션을 열면 플러그인이 아래 요약을 자동으로 주입합니다:
+`task-archive`는 게임의 자동 저장(Checkpoint)처럼 동작합니다. 대화 끝에 요약하길 기대하는 대신 계획 합의, 리뷰 반영, 검증 통과, 막다른 길 확인 같은 마일스톤마다 작업 공간의 `.agent-archive/`에 진행 상황과 결정을 기록합니다.
+
+![기존 세션과 task-archive 마일스톤 자동 저장 비교](../assets/workflow-compare.png)
+
+## 세션 간 자동 인수인계 흐름
+
+1. **진행 중 자동 생성 및 체크포인트**: `/plan`이나 다단계 작업 중 Agent가 `.agent-archive/tasks/YYYYMMDD_<slug>/` 폴더를 만들고, 목표·제약·단계를 `TASK.md`에, 계획 수정과 배제 이유를 `CHANGELOG.md`에, 검증 리포트나 스크린샷을 `evidence/`에 저장합니다.
+2. **맥락이 흐려지면 바로 세션 종료**: 대화가 길어져 산만해지거나 다른 일로 넘어가야 할 때 억지로 요약을 시키지 않고 그냥 닫아도 됩니다. 직전 마일스톤은 이미 디스크에 남아 있습니다.
+3. **다음 세션(또는 다른 클라이언트)에서 자동 복원**: 다음 날 같은 작업 공간을 열면 클라이언트를 바꿨더라도 Plugin의 `SessionStart`가 미완료 작업 요약을 자동 주입합니다. 아카이브 경로를 언급하지 않고 관련 모듈만 이야기해도 Agent가 `TASK.md`와 `CHANGELOG.md`를 읽고 최신 파일·버전 상태를 확인한 뒤, 중단된 이전 세션을 `superseded`로 표시하고 이어서 진행합니다.
+
+![아카이브 구조와 SessionStart 자동 리콜](../assets/session-handoff-preview.png)
+
+`.agent-archive/`가 있는 프로젝트에서 새 세션을 열면 Plugin이 아래 요약을 자동으로 추가합니다:
 
 ```text
 [task-archive] 프로젝트 아카이브 `.agent-archive/` 감지됨 (진행 중/초안/차단됨: 2, 완료: 3, 중단됨/보관됨: 0).
@@ -41,11 +53,64 @@ AI 에이전트를 위한 세션 간 작업 메모리 — 주요 마일스톤마
 Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
+## 핵심 기능
+
+### 1. 따로 언급하지 않아도 작업 단위로 자동 리콜
+
+수동 노트는 며칠 뒤 새 채팅에서 `@`로 불러오는 것을 잊는 순간 무용지물이 됩니다. Plugin 버전은 세션 시작 시 완료된 수십 건을 모두 넣지 않고 미완료 작업 요약만 가볍게 주입해 토큰을 아낍니다. 특정 모듈을 디버깅·수정·설계·리뷰하기 시작하면 Agent가 먼저 `.agent-archive/`(완료된 작업의 과거 의사결정 포함)를 조회하고 최신 상태를 검증한 뒤 진행합니다.
+
+### 2. 평소엔 조용하고, 클라이언트와 언어를 넘어 동작
+
+단발성 질문이나 한두 줄 수정에는 개입하지 않으며, `/plan`, 다단계 작업, 리뷰 반복, 또는 작은 수정이 커질 때만 자동으로 기록합니다. `.agent-archive/`가 없는 프로젝트에서는 `SessionStart` Hook이 `{}`만 반환하고 조용히 종료해 토큰 소모가 0이며, Antigravity 서브에이전트도 자동으로 걸러냅니다.
+
+아카이브는 작업 공간 로컬의 순수 Markdown과 JSON(기본적으로 버전 관리 제외)이므로 오늘 Antigravity에서 세운 계획을 내일 Claude Code, Codex, WorkBuddy, Cursor에서 그대로 이어갈 수 있습니다. 템플릿·인덱스·진단·Hook은 10개 언어(`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`)를 기본 지원하며 `config.json`에서 사용자 정의할 수 있습니다.
+
+### 3. 내장 점검과 자동 복구로 아카이브 품질 유지
+
+AI가 자유롭게 작성한 Markdown 노트는 금세 깨진 링크, 임시 경로, 방치된 상태, 흐트러진 서식이 쌓입니다. `checkpoint`는 저장할 때마다 가볍게 검증하고, `doctor`가 전체 아카이브를 점검합니다.
+
+- 손상된 `config.json` / `meta.json`, 깨진 링크나 역슬래시 상대 경로, `/tmp` / `%TEMP%` 및 로컬 절대 경로(코드 블록 제외), Markdown 서식 위반(`config.json`의 `"markdown_lint": false`로 비활성화 가능)을 탐지합니다.
+- `evidence/`의 미참조·대용량 파일, 기준일(기본 7일) 이상 멈춘 작업, 종료된 작업에 남은 활성 세션, `TASK.md` 본문에 언급됐지만 `meta.refs`에서 빠진 참조 번호를 찾아냅니다.
+- `doctor --fix` (`--dry-run` 미리보기 및 선택적 `--prune-orphaned-evidence` 지원)로 안전하게 복구하며, `list`, `stats`, `INDEX.md` 월별 `<details>` 접기 기능으로 장기 프로젝트도 깔끔하게 관리합니다.
+
 ## 설치 방법
 
 Python 3.8+만 있으면 되며 외부 패키지는 필요 없습니다. 두 설치 방식 모두 동일한 핵심 스크립트를 사용합니다.
 
-### 방법 A: Skill만 설치 (`SKILL.md`를 지원하는 모든 Agent 공용)
+직접 설정하기 번거롭다면 이 GitHub 저장소 링크를 사용 중인 Agent에 붙여 넣고 README를 참고해 전체 Plugin 버전을 설치해 달라고 요청하면 됩니다.
+
+### 방법 A: 전체 Plugin 설치 (권장, `SessionStart` 자동 알림 추가)
+
+플러그인을 설치하면 매 새 세션 시작 시 `.agent-archive/` 존재 여부를 자동으로 확인합니다.
+
+- **아카이브 있음**: 간결한 요약(미완료 작업 최대 8건 + 완료/종료 건수 + 손상된 작업 폴더 경고)을 시작 컨텍스트에 주입하며, Git/SVN/Hg/Perforce/UE 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다.
+- **아카이브 없음**: `{}`만 반환하고 조용히 종료하여 토큰을 소비하지 않습니다.
+
+클라이언트별 설정:
+
+| 클라이언트 | 플러그인 설정 |
+| :--- | :--- |
+| **Antigravity** | 저장소를 `~/.gemini/config/plugins/task-archive/` 또는 `<repo>/.agents/plugins/task-archive/`에 배치(루트 `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/` 사용). |
+| **Claude Code / WorkBuddy** | 플러그인 마켓플레이스로 추가(예: Claude Code에서 `/plugin marketplace add ichenpipi/task-archive` 후 `/plugin install task-archive@task-archive`)하거나 `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` 등록(`skills/` 및 `hooks/claude-codex-hooks.json` 로드). |
+| **Codex** | `.codex-plugin/plugin.json`이 포함된 플러그인 디렉터리로 설치(`skills/` 및 `hooks/claude-codex-hooks.json` 로드). |
+| **Cursor** | `.cursor-plugin/plugin.json`으로 Cursor 플러그인을 설치(`skills/` 및 `hooks/cursor-hooks.json` 자동 로드)하거나, 방법 B로 Skill을 설치한 뒤 `setup-rules --target .cursor/rules/task-archive.mdc`로 상시 규칙을 켜고 필요 시 아래 `.cursor/hooks.json`을 추가하세요. |
+
+선택적 `.cursor/hooks.json` 예시 (Cursor는 `"version": 1`과 카멜케이스 `"sessionStart"`가 필요합니다; macOS/Linux는 필요 시 `python3`, Windows JSON 경로는 `/` 또는 `\\` 사용):
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
+      }
+    ]
+  }
+}
+```
+
+### 방법 B: Skill만 설치 (경량, `SKILL.md`를 지원하는 모든 Agent 공용)
 
 [Agent Skills CLI](https://github.com/vercel-labs/skills#install-a-skill)(Node.js 22.20+)로 설치:
 
@@ -63,37 +128,6 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 `skills/task-archive/`는 완전히 독립적이며 외부 플러그인이나 훅 파일에 의존하지 않습니다.
 
-### 방법 B: 전체 Plugin 설치 (`SessionStart` 자동 알림 추가)
-
-플러그인을 설치하면 매 새 세션 시작 시 `.agent-archive/` 존재 여부를 자동으로 확인합니다.
-
-- **아카이브 있음**: 간결한 요약(미완료 작업 최대 8건 + 완료/종료 건수 + 손상된 작업 폴더 경고)을 시작 컨텍스트에 주입하며, Git/SVN/Hg/Perforce/UE 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다.
-- **아카이브 없음**: `{}`만 반환하고 조용히 종료하여 토큰을 소비하지 않습니다.
-
-클라이언트별 설정:
-
-| 클라이언트 | 플러그인 설정 |
-| :--- | :--- |
-| **Antigravity** | 저장소를 `~/.gemini/config/plugins/task-archive/` 또는 `<repo>/.agents/plugins/task-archive/`에 배치(루트 `plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/` 사용). |
-| **Claude Code / WorkBuddy** | 플러그인 마켓플레이스로 추가(예: Claude Code에서 `/plugin marketplace add ichenpipi/task-archive` 후 `/plugin install task-archive@task-archive`)하거나 `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` 등록(`skills/` 및 `hooks/claude-codex-hooks.json` 로드). |
-| **Codex** | `.codex-plugin/plugin.json`이 포함된 플러그인 디렉터리로 설치(`skills/` 및 `hooks/claude-codex-hooks.json` 로드). |
-| **Cursor** | `.cursor-plugin/plugin.json`으로 Cursor 플러그인을 설치(`skills/` 및 `hooks/cursor-hooks.json` 자동 로드)하거나, 방법 A로 Skill을 설치한 뒤 `setup-rules --target .cursor/rules/task-archive.mdc`로 상시 규칙을 켜고 필요 시 아래 `.cursor/hooks.json`을 추가하세요. |
-
-선택적 `.cursor/hooks.json` 예시 (Cursor는 `"version": 1`과 카멜케이스 `"sessionStart"`가 필요합니다; macOS/Linux는 필요 시 `python3`, Windows JSON 경로는 `/` 또는 `\\` 사용):
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "sessionStart": [
-      {
-        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
-      }
-    ]
-  }
-}
-```
-
 ### 설치 확인
 
 `<skill directory>`를 설치된 `task-archive` 스킬 폴더로 바꾸고, 환경에 따라 `python` 대신 `python3` 또는 `py -3`을 사용하세요:
@@ -102,7 +136,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 python -B "<skill directory>/scripts/task_archive.py" --help
 ```
 
-그다음 새 세션에서 이렇게 입력해 보세요:
+설치 후 CLI 옵션을 외울 필요는 없습니다. 평소처럼 `/plan`, 디버깅, 리뷰를 진행하면 마일스톤마다 Agent가 자동으로 기록합니다. 중간에 직접 저장하고 싶다면 `task-archive`를 언급하거나 새 세션에서 아래처럼 요청해 보세요:
 
 > 이 모듈을 수정하기 전에 `.agent-archive/`에 이전 기록이 있는지 확인하고, 없으면 작업 아카이브를 만들어 줘.
 
@@ -111,14 +145,6 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 1. **Skill 트리거(설정 불필요)**: `.agent-archive/`가 있는 프로젝트에서 디버깅, 리팩터링, 설계, 코드 리뷰 시작 전에 우선 트리거되며 단순 단발 질문은 무시합니다.
 2. **2줄 프로젝트 규칙(`setup-rules`)**: Skill 단독 사용자에게 적합합니다. 동의 후 HTML 주석 마커로 감싼 2줄 알림 규칙을 `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/task-archive.mdc`에 추가합니다(`--dry-run`, `--gitignore`, `--remove` 지원).
 3. **`SessionStart` 훅(Antigravity는 2줄 규칙 기본 포함)**: 전체 Plugin 사용자용으로 프로젝트 파일을 건드리지 않고 매 세션 시작 시 미완료 작업을 보여주며, Antigravity에서는 내장 `rules/AGENTS.md`도 자동 로드됩니다.
-
-## 주요 기능
-
-- **외부 의존성 없음**: 순수 Python 3.8+ 표준 라이브러리 구현(`skills/task-archive/scripts/`, `hooks/session_start.py`).
-- **다국어 지원**: 10개 주요 언어(`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`)를 기본 내장해 템플릿, 인덱스, 진단, `setup-rules`, `SessionStart` 훅 전반에 일관 적용합니다. 기본 언어는 `.agent-archive/config.json`에 저장되며 다른 언어의 커스텀 오버라이드도 지원합니다.
-- **한 번의 명령으로 마일스톤 기록**: `checkpoint` 하나로 상태 변경, `CHANGELOG.md` 추가, `SESSIONS.md` 갱신, `evidence/` 파일 수집, `TASK.md` 헤더 동기화, 링크 및 Markdown 서식 검사, `INDEX.md` 재생성을 모두 처리합니다.
-- **호스트 세션 ID가 없어도 동작**: 클라이언트가 세션 ID를 제공하면 그대로 쓰고, 없으면 짧은 폴백 ID(`YYYYMMDD-<agent>-<6hex>`)를 자동 생성해 같은 세션 내에서 재사용합니다.
-- **전체 아카이브 건강 진단**: `doctor`(`--strict` 옵션으로 문제 발견 시 종료 코드 1 반환)가 잘못된 `config.json` / `meta.json`, 깨진 링크 및 백슬래시 상대 경로, 임시/로컬 절대 경로(코드 펜스 제외), Markdown 서식 오류(`config.json`에서 `"markdown_lint": false`로 비활성화 가능), 정체된 작업, 종료된 작업에 남아 있는 활성 세션을 한 번에 찾아냅니다.
 
 ## 아카이브 구조
 
@@ -136,6 +162,13 @@ python -B "<skill directory>/scripts/task_archive.py" --help
             ├── reports/
             └── screenshots/
 ```
+
+각 작업 폴더에 세션 인계에 필요한 모든 자료를 한데 모읍니다:
+
+- **`TASK.md`**: 목표, 확인된 현황, 계획, 진행 상태, 배제한 접근, 검증 명령을 담은 메인 문서.
+- **`CHANGELOG.md`**: 계획 변경, 리뷰 반영, 의사결정 이유를 시간순으로 기록해 같은 실수 반복을 방지.
+- **`SESSIONS.md`**: 참여 세션 경량 인덱스(호스트 환경 변수에서 자동 감지, 없으면 재사용 가능한 `YYYYMMDD-<agent>-<6hex>` 생성). 전체 채팅 로그는 넣지 않습니다.
+- **`evidence/`**: 검증 리포트, 로그, 스크린샷을 상대 경로로 보관해 임시 폴더 정리 후에도 링크가 깨지지 않도록 유지.
 
 ## CLI 명령어
 

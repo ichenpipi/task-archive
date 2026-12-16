@@ -5,7 +5,7 @@
 
 # task-archive
 
-给 AI Agent 装上跨会话任务记忆——在每个关键节点沉淀方案、决策与证据，随时关掉会话，另开新对话也能自动接上进度。
+给 AI Agent 装上跨会话任务记忆：在每个关键节点存下方案、决策和证据，随时关掉会话，另开新对话也能自动接上进度。
 
 [English](../README.md) | 简体中文 | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -16,21 +16,33 @@
 
 </div>
 
-支持两种安装方式：**只装 Skill**（适用于所有支持 `SKILL.md` 的 Agent），或**安装完整插件**（在 Antigravity、Claude Code、Codex、WorkBuddy 和 Cursor 中，开新会话会自动提醒未完成任务）。
+支持两种安装方式：**安装完整插件**（推荐，在 Antigravity、Claude Code、Codex、WorkBuddy 和 Cursor 中，开新会话会自动带入未结束任务），或**只装 Skill**（适用于所有支持 `SKILL.md` 的 Agent）。
 
-## 解决什么问题？
+## 为什么自带压缩和 Memory 还不够？
 
-平时和 AI 协作处理复杂任务，很少会正经说一句“好了，帮我总结一下”。聊偏了或者上下文太长，通常直接关掉另开新会话，前面定好的方案、踩过的坑和临时目录里的测试报告就跟着丢了。
+用 Agent 推进复杂任务时，经常遇到上下文越聊越长、输出开始跑偏，或者手头突然插进来别的事。多数时候不会特意停下来让 AI 写总结，顺手把旧会话晾在一边另开新对话，前面花几十分钟理清的方案、约束条件和临时目录里的验证报告就全断了线。更麻烦的是重复踩坑：上个会话已经排除的死胡同或刚被打回的做法，换个会话 AI 又原封不动再走一遍。
 
-`task-archive` 主要解决三件事：
+客户端自带的功能各有适用范围：
 
-1. **中途关掉也不丢进度**：在定方案、改方案、跑完验证这些关键节点顺手存下来，不依赖收尾总结。新会话接手时先核对最新代码，再把中断的旧会话标为“已接替”。
-2. **一个任务一个目录，不留临时目录死链接**：把主方案（`TASK.md`）、修订记录（`CHANGELOG.md`）、会话索引（`SESSIONS.md`）和验证报告/截图（`evidence/`）收进同一个目录；如果正文还残留 `%TEMP%`、`/tmp` 或找不到的文件，工具会自动告警。
-3. **新会话能接上之前的记录**：自动维护总索引 `INDEX.md`（超过 7 天没更新的待办任务会标出停滞天数），支持 `search` 快速检索；安装插件版后，每次开新会话还会自动列出当前未结束的任务。
+- **上下文压缩（Compact）**：更像长会议的纪要，压完后改过哪些文件大致还在，但为什么放弃某个方案、踩过什么底层限制，这类细节很容易丢。
+- **全局 Memory**：适合记跨项目的个人偏好（如回复语言、排版习惯），不适合塞具体任务的分阶段计划、调用关系和验证截图。
+- **自带 Plan / Artifact 面板**：大多绑在当前会话或单个客户端里，一换会话，或者从 Antigravity 切到 Codex、Claude Code、Cursor，上下文还是接不上。
 
-## 实际效果预览
+> **核心理念：把每一轮对话都当成随时可能停掉的最后一轮。**
 
-在已有 `.agent-archive/` 的项目里新开会话时，插件会自动把未结束任务摘要带给 AI：
+`task-archive` 的思路类似游戏里的自动存档（Checkpoint）：不指望聊完再总结，只要走到关键节点（定完方案、改完评审、跑过验证，或排除了走不通的思路），AI 就顺手把进度和结论写进工作区本地的 `.agent-archive/` 目录。
+
+![传统会话与 task-archive 关键节点自动存档对比](../assets/workflow-compare.zh-CN.png)
+
+## 一次真实的跨会话接力
+
+1. **推进中自动建档与存档**：在 `/plan` 或多阶段任务里，Agent 会自动在 `.agent-archive/tasks/YYYYMMDD_<slug>/` 下建档，把目标、约束和实施步骤记进 `TASK.md`，把方案修订和排除原因记到 `CHANGELOG.md`，并把临时目录里的验证报告或截图收进 `evidence/`。
+2. **聊偏或切事时直接关会话**：上下文变长跑偏或需要切换任务时，不用强行拉回来，也不必特意让它写收尾总结，直接搁置当前会话即可，上一个里程碑已经落盘。
+3. **新会话（甚至换客户端）自动读档**：第二天打开项目，就算换了另一个客户端，只要装了 Plugin 版，开新会话时 `SessionStart` 就会把未结束任务摘要带进上下文。照平时习惯直接聊相关模块，不用提归档路径，Agent 会自己读完 `TASK.md` 和 `CHANGELOG.md`，先对照最新工作区文件与版本状态核实进度，把中断的旧会话标成“已接替”再继续干。
+
+![任务归档目录结构与新会话自动读档效果](../assets/session-handoff-preview.zh-CN.png)
+
+在已有 `.agent-archive/` 的项目里新开会话时，插件实际注入的摘要如下：
 
 ```text
 [task-archive] 检测到项目任务归档 `.agent-archive/`（进行中/待确认/阻塞：2，已完成：3，已放弃/已归档：0）。
@@ -41,11 +53,64 @@
 Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
+## 核心特性
+
+### 1. 按任务自动读档，不用你主动提
+
+手动记笔记最容易出问题的地方，是隔两天开新会话时忘了去 `@` 旧文档。装上 Plugin 版后，每次开新会话只带入未结束任务的精简摘要，不会把几十条已结案记录全塞进上下文占 Token。只要你在对话里排查、修改、设计或评审某个模块，Agent 会先去查 `.agent-archive/`（包括已完成任务的决策与踩坑），核对完当前现状再动手，不用记路径，也不用每次开头提醒它看旧笔记。
+
+### 2. 平时零打扰，换客户端和语言都通用
+
+单轮问答和改一两行的小修不会触发归档，只有 `/plan`、跨会话、分阶段、多轮评审，或者小改动滚雪球变复杂时才会自动建档。打开没有 `.agent-archive/` 的项目时，`SessionStart` Hook 直接静默返回 `{}`、零 Token 消耗，同时自动过滤 Antigravity 子会话避免无效注入。
+
+归档内容本身是留在工作区本地的纯 Markdown 和 JSON（默认不进版本库，不影响团队项目），今天用 Antigravity 定方案，明天切去 Claude Code、Codex、WorkBuddy 或 Cursor 照样能接上。模板、索引、诊断和 Hook 内置 10 种语言（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`），并支持在 `config.json` 中自定义扩展。
+
+### 3. 自带体检与修复，避免归档越攒越乱
+
+让 AI 随手写 Markdown 笔记，过一阵子容易冒出断链、临时目录路径、状态忘改或格式写乱的问题。`checkpoint` 每次落盘都会顺手校验，`doctor` 则负责全库体检：
+
+- 查出损坏的 `config.json` / `meta.json`、失效链接或反斜杠相对路径、正文残留的 `/tmp` / `%TEMP%` 与本机绝对路径（自动跳过代码块），以及 Markdown 语法规范问题（可在 `config.json` 用 `"markdown_lint": false` 关闭）。
+- 检出 `evidence/` 中未引用或过大的证据文件、超过阈值未更新的停滞任务（默认 7 天）、任务已完结但会话仍标为“活跃中”的残留记录，以及正文提及但未登记到 `meta.refs` 的单号。
+- 支持用 `doctor --fix` 自动修复缺失标题和残留活跃会话（可先 `--dry-run` 预览，按需加 `--prune-orphaned-evidence` 清理未引用证据）；配合 `list`、`stats` 和 `INDEX.md` 按月 `<details>` 折叠，任务攒多了也不乱。
+
 ## 安装方式
 
 只需 Python 3.8+，不装任何第三方包。两种安装方式共用同一套核心脚本。
 
-### 方式 A：只装 Skill（所有支持 `SKILL.md` 的 Agent 通用）
+不想手动配置的话，直接把这个 GitHub 仓库链接发给你正在用的 Agent，让它照着 README 帮你装完整 Plugin 版就行。
+
+### 方式 A：安装完整 Plugin（推荐，开场自动提醒活跃任务）
+
+不用改业务项目里的文件，装完后每次新开会话都会自动检查工作区里有没有 `.agent-archive/`：
+
+- **有归档**：自动带入未结束任务（最多 8 条）、完成进度统计与异常目录提醒，支持在 Git/SVN/Hg/Perforce/UE 子目录中向上查找和多工作区汇总。在 Claude Code 与 Codex 中还挂载了 `PreCompact` Hook，在上下文压缩前提醒落盘。
+- **没归档**：静默输出 `{}` 退出，不占任何 Token，也不打扰其他项目。
+
+各客户端安装位置：
+
+| 客户端 | 插件放置 / 注册方式 |
+| :--- | :--- |
+| **Antigravity** | 放到 `~/.gemini/config/plugins/task-archive/` 或 `<项目根>/.agents/plugins/task-archive/`（读取根目录 `plugin.json`、`hooks.json`、`rules/AGENTS.md` 与 `skills/`）。 |
+| **Claude Code / WorkBuddy** | 将本仓库添加为插件市场（例如在 Claude Code 中执行 `/plugin marketplace add ichenpipi/task-archive`，再执行 `/plugin install task-archive@task-archive`），或注册 `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json`（自动加载 `skills/` 与 `hooks/claude-codex-hooks.json`）。 |
+| **Codex** | 将本仓库作为含 `.codex-plugin/plugin.json` 的插件目录安装加载（自动加载 `skills/` 与 `hooks/claude-codex-hooks.json`）。 |
+| **Cursor** | 通过 `.cursor-plugin/plugin.json` 安装为 Cursor 插件（自动加载 `skills/` 与 `hooks/cursor-hooks.json`）；也可以只按方式 B 装 Skill，再运行 `setup-rules --target .cursor/rules/task-archive.mdc` 开启常驻规则，有需要再参考下方配置 `.cursor/hooks.json`。 |
+
+手动配置 `.cursor/hooks.json` 示例（Cursor 要求 `"version": 1` 且事件名写为 `"sessionStart"`；macOS/Linux 按需改用 `python3`，Windows 路径请用 `/` 或 `\\`）：
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
+      }
+    ]
+  }
+}
+```
+
+### 方式 B：只装 Skill（轻量通用，所有支持 `SKILL.md` 的 Agent 通用）
 
 用 [Agent Skills CLI](https://github.com/vercel-labs/skills#install-a-skill) 安装（需要 Node.js 22.20+）：
 
@@ -63,37 +128,6 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 `skills/task-archive/` 完全独立，不依赖外层任何插件清单或 Hook 文件。
 
-### 方式 B：安装完整 Plugin（开场自动提醒活跃任务）
-
-装完插件后，每次新开会话都会自动看一眼当前工作区有没有 `.agent-archive/`：
-
-- **有归档**：自动把未结束任务（最多 8 条）、完成进度统计以及异常目录提醒带入新会话，支持在 Git/SVN/Hg/Perforce/UE 子目录中向上查找和多工作区汇总。
-- **没归档**：静默输出 `{}` 退出，不占任何 Token，也不打扰其他项目。
-
-各客户端安装位置：
-
-| 客户端 | 插件放置 / 注册方式 |
-| :--- | :--- |
-| **Antigravity** | 放到 `~/.gemini/config/plugins/task-archive/` 或 `<项目根>/.agents/plugins/task-archive/`（读取根目录 `plugin.json`、`hooks.json`、`rules/AGENTS.md` 与 `skills/`）。 |
-| **Claude Code / WorkBuddy** | 将本仓库添加为插件市场（例如在 Claude Code 中执行 `/plugin marketplace add ichenpipi/task-archive`，再执行 `/plugin install task-archive@task-archive`），或注册 `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json`（自动加载 `skills/` 与 `hooks/claude-codex-hooks.json`）。 |
-| **Codex** | 将本仓库作为含 `.codex-plugin/plugin.json` 的插件目录安装加载（自动加载 `skills/` 与 `hooks/claude-codex-hooks.json`）。 |
-| **Cursor** | 通过 `.cursor-plugin/plugin.json` 安装为 Cursor 插件（自动加载 `skills/` 与 `hooks/cursor-hooks.json`）；也可以只按方式 A 装 Skill，再运行 `setup-rules --target .cursor/rules/task-archive.mdc` 开启常驻规则，有需要再参考下方配置 `.cursor/hooks.json`。 |
-
-手动配置 `.cursor/hooks.json` 示例（Cursor 要求 `"version": 1` 且事件名写为 `"sessionStart"`；macOS/Linux 按需改用 `python3`，Windows 路径请用 `/` 或 `\\`）：
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "sessionStart": [
-      {
-        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
-      }
-    ]
-  }
-}
-```
-
 ### 验证安装
 
 把 `<skill directory>` 换成你安装 `task-archive` 技能的实际目录（macOS/Linux 按需用 `python3`，Windows 可用 `py -3`）：
@@ -102,23 +136,15 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 python -B "<skill directory>/scripts/task_archive.py" --help
 ```
 
-然后开一个新会话试一句：
+装完不用记特殊命令，平时照常用 `/plan`、排查问题或做评审，走到关键节点时 Agent 会自己建档并更新进度。中途想手动存一次档，直接提一句 `task-archive` 就行，也可以在新会话里试一句：
 
 > 开始改这个模块前，先看下 `.agent-archive/` 有没有之前的记录，没有的话帮我建一个任务档案。
 
 ## 怎么让新会话主动想起之前的记录？（3 种方式）
 
-1. **Skill 触发词（零配置）**：只要项目里有 `.agent-archive/`，遇到排错、重构、设计方案或代码评审时优先触发；单轮简单问答不触发。
+1. **Skill 触发词（零配置）**：只要项目里有 `.agent-archive/`，遇到排错、重构、设计方案或评审时优先触发；单轮简单问答不触发。
 2. **写入 2 行项目规则（`setup-rules`）**：适合只装 Skill 的用户。首次建档经你同意后，把 2 行带起止标记的提醒写入 `AGENTS.md`、`CLAUDE.md` 或 `.cursor/rules/task-archive.mdc`，后续可随时更新或清理（支持 `--dry-run` 预览、`--gitignore` 忽略归档目录、`--remove` 一键移除）。
 3. **`SessionStart` Hook（Antigravity 另自带 2 行常驻规则）**：适合装完整插件的用户，不用改任何项目文件，每次开新会话自动看到未结束任务；Antigravity 还会自动加载内置的 `rules/AGENTS.md`。
-
-## 主要功能
-
-- **零依赖**：纯 Python 3.8+ 标准库实现（`skills/task-archive/scripts/` 与 `hooks/session_start.py`）。
-- **跟着你的语言走**：内置 10 种主流语言（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`），覆盖文档模板、索引、诊断、`setup-rules` 与 `SessionStart` Hook。首次指定后自动记进 `.agent-archive/config.json`，也能在里面自定义或扩展其他语言。
-- **一条命令记完一个阶段**：`checkpoint` 一次搞定改状态、记变更、刷新会话摘要、收集报告/截图、同步 `TASK.md` 顶部状态、查断链与 Markdown 格式规范和更新 `INDEX.md`。
-- **拿不到会话 ID 也能用**：客户端给了会话 ID 就直接用；没给时自动生成短编号（`YYYYMMDD-<agent>-<6hex>`），同一会话复用不会重复刷行。
-- **全库体检**：`doctor` 一次扫出损坏的 `config.json` / `meta.json`、断链或反斜杠相对路径、临时目录或本机绝对路径（自动跳过代码块）、归档文档的 Markdown 格式问题（可在 `config.json` 中用 `"markdown_lint": false` 关闭）、长期未更新的活跃任务，以及任务已结束但还标着“活跃中”的残留会话。加 `--strict` 可在查出问题时返回非零退出码，方便接入 CI。
 
 ## 归档目录结构
 
@@ -136,6 +162,13 @@ python -B "<skill directory>/scripts/task_archive.py" --help
             ├── reports/
             └── screenshots/
 ```
+
+单个任务目录集中收纳跨会话交接所需的全部材料：
+
+- **`TASK.md`**：交接主文档，记录目标、已核实现状、方案、当前进度、已排除的思路与复现验证命令。
+- **`CHANGELOG.md`**：按时间记录每次方案变更、评审修改与决策原因，避免换会话后重踩旧坑。
+- **`SESSIONS.md`**：轻量会话索引（支持自动探测宿主会话 ID，拿不到时自动生成可复用的 `YYYYMMDD-<agent>-<6hex>`），不塞完整聊天记录。
+- **`evidence/`**：存放验证报告、日志和截图，正文通过相对路径引用，避免临时目录失效后出现死链接。
 
 ## CLI 常用命令
 

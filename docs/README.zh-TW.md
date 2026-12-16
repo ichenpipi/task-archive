@@ -5,7 +5,7 @@
 
 # task-archive
 
-為 AI Agent 裝上跨工作階段任務記憶——在每個關鍵節點沉澱方案、決策與證據，隨時關閉對話，另開新工作階段也能自動接上進度。
+為 AI Agent 裝上跨工作階段任務記憶：在每個關鍵節點存下方案、決策和證據，隨時關閉對話，另開新工作階段也能自動接上進度。
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | 繁體中文 | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -16,21 +16,33 @@
 
 </div>
 
-支援兩種安裝方式：**只裝 Skill**（適用所有支援 `SKILL.md` 的工具），或**安裝完整插件**（在 Antigravity、Claude Code、Codex、WorkBuddy 與 Cursor 中，開啟新工作階段會自動提醒未完成任務）。
+支援兩種安裝方式：**安裝完整外掛（Plugin）**（推薦，在 Antigravity、Claude Code、Codex、WorkBuddy 與 Cursor 中，開啟新工作階段會自動帶入未完成任務），或**只裝 Skill**（適用所有支援 `SKILL.md` 的 Agent）。
 
-## 解決什麼問題？
+## 為什麼內建壓縮與 Memory 還不夠？
 
-平常和 AI 協作處理複雜任務時，很少會正式收尾說「好了，請幫我總結一下」。聊偏了或上下文太長，往往直接關掉視窗另開新對話，先前敲定的方案、踩過的坑和暫存資料夾裡的測試報告就跟著不見了。
+用 Agent 推進複雜任務時，常遇到上下文越聊越長、輸出開始跑偏，或臨時插進其他事項。多數時候不會特意停下來請 AI 寫總結，順手把舊工作階段擱在一旁另開新對話，前面花幾十分鐘釐清的方案、限制條件與暫存資料夾裡的驗證報告就全斷了線。更麻煩的是重複踩坑：上一個工作階段已排除的死胡同或剛被打回的做法，換個對話 AI 又原封不動再走一次。
 
-`task-archive` 主要解決三件事：
+用戶端內建功能各有適用範圍：
 
-1. **中途離場也不丟進度**：在定案、審查修正、測試通過等里程碑順手保存，不依賴結尾總結。新工作階段接手時先核對現行程式碼，再把中斷的舊工作階段標為「已接手」。
-2. **一個任務一個目錄，不留暫存檔失效連結**：將主文件（`TASK.md`）、修訂紀錄（`CHANGELOG.md`）、工作階段索引（`SESSIONS.md`）與報告/截圖（`evidence/`）集中管理；若文件仍指向 `%TEMP%`、`/tmp` 或不存在的檔案，工具會自動告警。
-3. **新工作階段能接上先前進度**：自動維護總索引 `INDEX.md`（超過 7 天未更新的待辦任務會標出停滯天數），支援 `search` 快速搜尋；安裝完整插件後，每次開啟新工作階段還會自動列出未結束任務。
+- **上下文壓縮（Compact）**：像長會議的紀要，壓完後改過哪些檔案大致還在，但為什麼放棄某個方案、踩過什麼底層限制，這類細節很容易遺失。
+- **全域 Memory**：適合記跨專案的個人偏好（如回覆語言、排版習慣），不適合塞單一任務的分階段計畫、相依關係與驗證截圖。
+- **內建 Plan / Artifact 面板**：多半綁在單一工作階段或單一用戶端，一換對話，或從 Antigravity 切到 Codex、Claude Code、Cursor，上下文還是接不上。
 
-## 實際效果預覽
+> **核心理念：把每一輪對話都當成隨時可能停下的最後一輪。**
 
-在已有 `.agent-archive/` 的專案中開啟新工作階段時，插件會自動將未結束任務摘要帶給 AI：
+`task-archive` 的做法類似遊戲裡的自動存檔（Checkpoint）：不指望聊完再總結，只要走到關鍵節點（定完方案、改完評審、跑過驗證，或排除了走不通的思路），AI 就順手把進度與結論寫進工作區本機的 `.agent-archive/` 目錄。
+
+![傳統工作階段與 task-archive 關鍵節點自動存檔對比](../assets/workflow-compare.png)
+
+## 一次真實的跨工作階段接力
+
+1. **推進中自動建檔與存檔**：在 `/plan` 或多階段任務裡，Agent 會自動在 `.agent-archive/tasks/YYYYMMDD_<slug>/` 下建檔，把目標、限制與實施步驟記進 `TASK.md`，把方案修訂與排除原因記到 `CHANGELOG.md`，並將暫存資料夾的驗證報告或截圖收進 `evidence/`。
+2. **聊偏或切事時直接關閉對話**：上下文拉長跑偏或需要切換任務時，不必強行拉回，也不必刻意要求總結，直接擱置即可，上一個里程碑已經落盤。
+3. **新工作階段（甚至換用戶端）自動讀檔**：隔天開啟專案，就算換了另一個用戶端，只要裝了 Plugin 版，開啟新工作階段時 `SessionStart` 就會帶入未結束任務摘要。照平常習慣直接聊相關模組，不用提封存路徑，Agent 會自行讀完 `TASK.md` 與 `CHANGELOG.md`，先對照最新工作區檔案與版本狀態核實進度，將中斷的舊工作階段標為「已接替」再接著做。
+
+![任務封存目錄結構與新工作階段自動讀檔效果](../assets/session-handoff-preview.png)
+
+在已有 `.agent-archive/` 的專案中開啟新工作階段時，外掛實際注入的摘要如下：
 
 ```text
 [task-archive] 偵測到專案任務封存 `.agent-archive/`（進行中/待確認/阻塞：2，已完成：3，已放棄/已封存：0）。
@@ -41,11 +53,64 @@
 Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
+## 核心特性
+
+### 1. 依任務自動讀檔，不用主動提醒
+
+手動記筆記最常出問題的地方，是隔兩天開新工作階段時忘了 `@` 舊文件。裝上 Plugin 版後，每次開新工作階段只帶入未結束任務的精簡摘要，不會把數十條已結案紀錄全塞進上下文佔用 Token。只要你在對話中排查、修改、設計或評審某個模組，Agent 會先查 `.agent-archive/`（含已完成任務的決策與踩坑），核對現況後再動手。
+
+### 2. 平時零打擾，跨用戶端與語言通用
+
+單輪問答與改一兩行的小修不會觸發封存，只有 `/plan`、跨工作階段、分階段、多輪評審，或小改動滾雪球變複雜時才會自動建檔。開啟沒有 `.agent-archive/` 的專案時，`SessionStart` Hook 靜默回傳 `{}`、零 Token 消耗，並自動過濾 Antigravity 子工作階段避免無效注入。
+
+封存內容是留在工作區本機的純 Markdown 與 JSON（預設不進版本庫），今天用 Antigravity 定方案，明天切到 Claude Code、Codex、WorkBuddy 或 Cursor 照樣接得上。模板、索引、診斷與 Hook 內建 10 種語言（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`），並支援在 `config.json` 中自訂擴充。
+
+### 3. 內建健檢與修復，避免封存越攢越亂
+
+讓 AI 隨手寫 Markdown 筆記，過一陣子容易冒出失效連結、暫存目錄路徑、狀態忘改或格式寫亂的問題。`checkpoint` 每次落盤都會順手檢查，`doctor` 則負責全庫健檢：
+
+- 查出損壞的 `config.json` / `meta.json`、失效連結或反斜線相對路徑、正文殘留的 `/tmp` / `%TEMP%` 與本機絕對路徑（自動略過程式碼區塊），以及 Markdown 語法問題（可在 `config.json` 用 `"markdown_lint": false` 關閉）。
+- 檢出 `evidence/` 中未引用或過大的證據檔、超過門檻未更新的停滯任務（預設 7 天）、任務已結案但工作階段仍標為「活躍中」的殘留紀錄，以及正文提及但未登記到 `meta.refs` 的單號。
+- 支援 `doctor --fix` 安全自癒（可先 `--dry-run` 預覽，按需 `--prune-orphaned-evidence` 清理孤兒證據），搭配 `list`、`stats` 與 `INDEX.md` 按月 `<details>` 折疊，長週期專案也能保持清爽。
+
 ## 安裝方式
 
 僅需 Python 3.8+，零第三方套件相依。兩種安裝方式共用同一套核心腳本。
 
-### 方式 A：只裝 Skill（所有支援 `SKILL.md` 的 Agent 通用）
+不想手動設定的話，直接把這個 GitHub 倉庫連結貼給你正在用的 Agent，請它照著 README 幫你裝完整 Plugin 版即可。
+
+### 方式 A：安裝完整 Plugin（推薦，開場自動提醒未結束任務）
+
+安裝插件後，每次開啟新工作階段都會自動檢查目前工作區是否存在 `.agent-archive/`：
+
+- **有封存目錄**：自動將未結束任務（最多 8 筆）、完成進度統計與異常目錄提醒帶入新工作階段，支援在 Git/SVN/Hg/Perforce/UE 子目錄向上查找與多工作區彙整。
+- **沒有封存目錄**：靜默輸出 `{}` 結束，不消耗 Token，也不干擾其他專案。
+
+各用戶端安裝方式：
+
+| 用戶端 | 插件放置 / 註冊方式 |
+| :--- | :--- |
+| **Antigravity** | 放到 `~/.gemini/config/plugins/task-archive/` 或 `<專案根目錄>/.agents/plugins/task-archive/`（讀取根目錄 `plugin.json`、`hooks.json`、`rules/AGENTS.md` 與 `skills/`）。 |
+| **Claude Code / WorkBuddy** | 將本儲存庫加入插件市集（例如在 Claude Code 執行 `/plugin marketplace add ichenpipi/task-archive`，再執行 `/plugin install task-archive@task-archive`），或註冊 `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json`（自動載入 `skills/` 與 `hooks/claude-codex-hooks.json`）。 |
+| **Codex** | 將本儲存庫作為含 `.codex-plugin/plugin.json` 的插件目錄安裝載入（自動載入 `skills/` 與 `hooks/claude-codex-hooks.json`）。 |
+| **Cursor** | 透過 `.cursor-plugin/plugin.json` 安裝為 Cursor 插件（自動載入 `skills/` 與 `hooks/cursor-hooks.json`）；也可依方式 B 只裝 Skill，再執行 `setup-rules --target .cursor/rules/task-archive.mdc` 啟用常駐規則，需要時再參考下方設定 `.cursor/hooks.json`。 |
+
+手動設定 `.cursor/hooks.json` 範例（Cursor 規定 `"version": 1` 且事件名稱寫為 `"sessionStart"`；macOS/Linux 視情況改用 `python3`，Windows 路徑請用 `/` 或 `\\`）：
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
+      }
+    ]
+  }
+}
+```
+
+### 方式 B：只裝 Skill（輕量通用，所有支援 `SKILL.md` 的 Agent 通用）
 
 使用 [Agent Skills CLI](https://github.com/vercel-labs/skills#install-a-skill) 安裝（需要 Node.js 22.20+）：
 
@@ -63,37 +128,6 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 `skills/task-archive/` 完全獨立，不依賴外層任何插件清單或 Hook 檔案。
 
-### 方式 B：安裝完整 Plugin（開場自動提醒未結束任務）
-
-安裝插件後，每次開啟新工作階段都會自動檢查目前工作區是否存在 `.agent-archive/`：
-
-- **有封存目錄**：自動將未結束任務（最多 8 筆）、完成進度統計與異常目錄提醒帶入新工作階段，支援在 Git/SVN/Hg/Perforce/UE 子目錄向上查找與多工作區彙整。
-- **沒有封存目錄**：靜默輸出 `{}` 結束，不消耗 Token，也不干擾其他專案。
-
-各用戶端安裝方式：
-
-| 用戶端 | 插件放置 / 註冊方式 |
-| :--- | :--- |
-| **Antigravity** | 放到 `~/.gemini/config/plugins/task-archive/` 或 `<專案根目錄>/.agents/plugins/task-archive/`（讀取根目錄 `plugin.json`、`hooks.json`、`rules/AGENTS.md` 與 `skills/`）。 |
-| **Claude Code / WorkBuddy** | 將本儲存庫加入插件市集（例如在 Claude Code 執行 `/plugin marketplace add ichenpipi/task-archive`，再執行 `/plugin install task-archive@task-archive`），或註冊 `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json`（自動載入 `skills/` 與 `hooks/claude-codex-hooks.json`）。 |
-| **Codex** | 將本儲存庫作為含 `.codex-plugin/plugin.json` 的插件目錄安裝載入（自動載入 `skills/` 與 `hooks/claude-codex-hooks.json`）。 |
-| **Cursor** | 透過 `.cursor-plugin/plugin.json` 安裝為 Cursor 插件（自動載入 `skills/` 與 `hooks/cursor-hooks.json`）；也可依方式 A 只裝 Skill，再執行 `setup-rules --target .cursor/rules/task-archive.mdc` 啟用常駐規則，需要時再參考下方設定 `.cursor/hooks.json`。 |
-
-手動設定 `.cursor/hooks.json` 範例（Cursor 規定 `"version": 1` 且事件名稱寫為 `"sessionStart"`；macOS/Linux 視情況改用 `python3`，Windows 路徑請用 `/` 或 `\\`）：
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "sessionStart": [
-      {
-        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
-      }
-    ]
-  }
-}
-```
-
 ### 驗證安裝
 
 把 `<skill directory>` 換成已安裝 `task-archive` 技能的實際目錄（macOS/Linux 視情況改用 `python3`，Windows 可用 `py -3`）：
@@ -102,7 +136,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 python -B "<skill directory>/scripts/task_archive.py" --help
 ```
 
-接著開一個新工作階段試試看：
+裝完不用背指令，平時照常用 `/plan` 討論方案、排查問題或做評審，走到關鍵節點時 Agent 會自動建檔並更新進度；中途想手動存檔，順口提一句 `task-archive` 或在新工作階段試一句：
 
 > 開始改這個模組前，先看 `.agent-archive/` 有沒有先前的紀錄，沒有的話幫我建立任務封存。
 
@@ -111,14 +145,6 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 1. **Skill 觸發詞（零設定）**：只要專案中有 `.agent-archive/`，在除錯、重構、設計方案或程式碼審查前就會優先觸發；簡單單輪問答不觸發。
 2. **寫入 2 行專案規則（`setup-rules`）**：適合只裝 Skill 的使用者。首次建檔經同意後，將帶起止標記的 2 行提醒寫入 `AGENTS.md`、`CLAUDE.md` 或 `.cursor/rules/task-archive.mdc`，後續可隨時更新或清理（支援 `--dry-run` 預覽、`--gitignore` 忽略封存目錄、`--remove` 一鍵移除）。
 3. **`SessionStart` Hook（Antigravity 另內建 2 行常駐規則）**：適合完整插件使用者，免修改專案檔案即可在每次開場看到未結束任務；Antigravity 還會自動載入 `rules/AGENTS.md`。
-
-## 主要功能
-
-- **零外部相依**：純 Python 3.8+ 標準函式庫實作（`skills/task-archive/scripts/` 與 `hooks/session_start.py`）。
-- **支援多國語言**：內建 10 種主流語言（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`），涵蓋模板、索引、診斷、`setup-rules` 與 `SessionStart` Hook。預設語言會存入 `.agent-archive/config.json`，也能在其中自訂或擴充其他語言。
-- **一條指令完成階段更新**：`checkpoint` 一次搞定改狀態、寫修訂紀錄、更新工作階段摘要、收集報告/截圖、同步 `TASK.md` 標頭、連結與 Markdown 格式檢查及重建 `INDEX.md`。
-- **沒有工作階段 ID 也能用**：用戶端提供 ID 就直接使用；沒有時自動產生短編號（`YYYYMMDD-<agent>-<6hex>`），同一工作階段重複使用不會產生重複列。
-- **全庫健檢**：`doctor` 一次掃出損壞的 `config.json` / `meta.json`、失效或反斜線相對連結、暫存或本機絕對路徑（自動略過程式碼區塊）、封存文件的 Markdown 格式問題（可在 `config.json` 以 `"markdown_lint": false` 關閉）、長期未更新任務，以及任務已結束但仍處於進行中的殘留工作階段。加上 `--strict` 可在有異常時回傳非零結束碼，方便接入 CI。
 
 ## 封存目錄結構
 
@@ -136,6 +162,13 @@ python -B "<skill directory>/scripts/task_archive.py" --help
             ├── reports/
             └── screenshots/
 ```
+
+單一任務目錄集中收納跨工作階段交接所需的全部資料：
+
+- **`TASK.md`**：交接主文件，記錄目標、已核實現況、方案、目前進度、已排除思路與驗證指令。
+- **`CHANGELOG.md`**：依時間記錄每次方案變更、評審修改與決策原因，避免換工作階段後重踩舊坑。
+- **`SESSIONS.md`**：輕量工作階段索引（支援自動偵測宿主工作階段 ID，取不到時自動產生可重複使用的 `YYYYMMDD-<agent>-<6hex>`），不塞完整對話紀錄。
+- **`evidence/`**：存放驗證報告、日誌與截圖，正文透過相對路徑引用，避免暫存目錄失效後出現斷鏈。
 
 ## CLI 常用指令
 

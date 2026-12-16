@@ -5,7 +5,7 @@
 
 # task-archive
 
-AI エージェントにセッションをまたぐタスク記憶を——節目ごとに計画・意思決定・証跡を保存し、いつでも閉じて新しいセッションからそのまま再開できます。
+AI エージェントにセッションをまたぐタスク記憶を。節目ごとに計画・意思決定・証跡を保存し、いつでも閉じて新しいセッションからそのまま再開できます。
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | 日本語 | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -16,21 +16,33 @@ AI エージェントにセッションをまたぐタスク記憶を——節�
 
 </div>
 
-`task-archive` は計画、変更履歴、セッションポインタ、テスト証跡をマイルストーンごとに `.agent-archive/` へ保存します。**単体 Agent Skill** としても、**フル Plugin**（Antigravity、Claude Code、Codex、WorkBuddy、Cursor でのセッション開始時自動リマインド付き）としても導入できます。
+導入方法は 2 通りあります。**フル Plugin**（推奨：Antigravity、Claude Code、Codex、WorkBuddy、Cursor でセッション開始時に未完了タスクを自動リマインド）または**単体 Agent Skill**（`SKILL.md` 対応のすべての Agent で利用可能）としてインストールできます。
 
-## 解決する課題
+## 組み込みの要約圧縮や Memory だけでは足りない理由
 
-実際の AI セッションでは「完了したので要約してください」と綺麗に終わることは稀です。コンテキストが逸れたり優先順位が変わったりするとタブを閉じて新しいチャットを開き、途中の設計、却下した案、一時フォルダのテスト結果が失われがちです。
+AI エージェントと複数ステップの作業を進めていると、会話が長くなって出力が逸れたり、別の優先タスクが割り込んだりします。多くの場合、きれいにまとめを頼む前にタブを閉じて新しいチャットを開きます。すると合意した計画や洗い出した制約、一時フォルダの検証レポートが途切れ、次のセッションで昨日却下したアプローチを同じようにやり直してしまいます。
 
-`task-archive` は次の 3 点を解決します。
+クライアント標準機能にはそれぞれの役割と限界があります：
 
-1. **途中で離脱しても文脈を失わない**：終了時の要約を待たず、設計合意・レビュー対応・テスト通過といった節目で保存します。新しいセッションで再開すると現行コードを確認したうえで、前のアクティブセッションを自動的に `superseded` に更新します。
-2. **タスクごとに 1 フォルダ、一時リンク切れを防止**：仕様書（`TASK.md`）、変更履歴（`CHANGELOG.md`）、セッション一覧（`SESSIONS.md`）、レポート・スクリーンショット（`evidence/`）をひとまとめにし、`%TEMP%` や `/tmp`、存在しないリンクが残っていれば警告します。
-3. **新しいセッションが過去の作業を思い出す**：ルートに `INDEX.md` を自動生成（`draft` / `in_progress` のタスクが 7 日以上更新されていない場合に滞留日数を表示）し、高速な `search` コマンドを提供。プラグイン導入時はセッション開始時に自動で未完了タスクを通知します。
+- **コンテキスト圧縮（Compact）**：長い会議の議事録に近く、変更ファイルは残っても「なぜ別案を却下したのか」「どの制約で詰まったのか」といった理由が抜け落ちがちです。
+- **グローバル Memory**：応答言語やスタイルなどプロジェクト横断の好みには向きますが、個別タスクの段階的計画・依存関係・検証スクリーンショットを置く場所ではありません。
+- **内蔵の Plan / Artifact パネル**：単一セッションや単一クライアントに閉じており、別チャットや別クライアント（Antigravity から Claude Code / Codex / Cursor へ）へ移ると引き継げません。
 
-## 動作イメージ
+> **核となる考え方：すべてのターンを「いつ止まってもよい最後のターン」として扱う。**
 
-`.agent-archive/` を含むプロジェクトで新しいセッションを開くと、プラグインが次のサマリーを自動注入します：
+`task-archive` はゲームのオートセーブ（Checkpoint）のように動きます。会話の最後にまとめるのを期待せず、計画合意・レビュー反映・検証通過・行き詰まりの切り分けといった節目ごとにワークスペース内の `.agent-archive/` へ進捗と結論を保存します。
+
+![従来セッションと task-archive マイルストーン自動保存の比較](../assets/workflow-compare.png)
+
+## セッションをまたぐ引き継ぎの流れ
+
+1. **進めながら自動で起票・保存**：`/plan` や複数段階の作業では、Agent が `.agent-archive/tasks/YYYYMMDD_<slug>/` を作成し、目標・制約・手順を `TASK.md` に、方針変更と却下理由を `CHANGELOG.md` に、検証レポートやスクリーンショットを `evidence/` にまとめます。
+2. **会話が逸れたらそのまま閉じてよい**：コンテキストが重くなったり別件へ移ったりしても、無理に要約させずセッションを閉じられます。直前のマイルストーンはすでにディスク上にあります。
+3. **次のセッション（別クライアントでも）自動読込**：翌日ワークスペースを開けば、別のクライアントに切り替えていても Plugin の `SessionStart` が未完了タスクの概要を自動注入します。パスを指定せず関連モジュールを尋ねるだけで、Agent が `TASK.md` と `CHANGELOG.md` を読み、最新ファイルと VCS 状態を確認したうえで旧セッションを「引き継ぎ済み（`superseded`）」にして作業を再開します。
+
+![アーカイブ構成と SessionStart 自動リマインド](../assets/session-handoff-preview.png)
+
+`.agent-archive/` が存在するプロジェクトで新規セッションを開くと、Plugin は次の要約を自動挿入します：
 
 ```text
 [task-archive] プロジェクトアーカイブ `.agent-archive/` を検出しました（進行中/下書き/ブロック中：2、完了：3、中止/アーカイブ済み：0）。
@@ -41,11 +53,64 @@ AI エージェントにセッションをまたぐタスク記憶を——節�
 Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/task-archive/scripts/task_archive.py`
 ```
 
+## 主な特徴
+
+### 1. 手動で `@` 指定しなくても、タスク単位で自動読込
+
+手動メモは数日後に `@` で参照し忘れた瞬間に使われなくなります。Plugin 版では新規セッション開始時に未完了タスクの簡潔な一覧だけを注入し、完了済みタスクでコンテキストを圧迫しません。関連モジュールの調査・修正・設計・レビューを始めると、Agent が自ら `.agent-archive/`（完了済みタスクの過去判断を含む）を確認し、最新状態と照合してから着手します。
+
+### 2. 普段は静かで、クライアントも言語もまたいで使える
+
+単発の質問や数行の微修正では発動せず、`/plan`、複数段階の作業、レビュー往復、あるいは小さな修正が膨らんだときだけ記録します。`.agent-archive/` がないプロジェクトでは `SessionStart` Hook が `{}` を返して静かに終了し、トークン消費はゼロです。Antigravity のサブエージェントも自動で除外します。
+
+アーカイブ本体はワークスペースローカルのプレーンな Markdown と JSON（既定ではバージョン管理対象外）なので、今日 Antigravity で立てた計画を明日 Claude Code、Codex、WorkBuddy、Cursor でそのまま続けられます。テンプレート・索引・診断・Hook は 10 言語（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`）を標準搭載し、`config.json` で独自拡張もできます。
+
+### 3. 組み込みの健全性チェックと自動修復で破綻を防ぐ
+
+AI に任せきりの Markdown メモは、リンク切れ・一時パス残留・未更新ステータス・書式崩れが溜まりがちです。`checkpoint` は毎回の更新時に軽量チェックを走らせ、`doctor` がアーカイブ全体を監査します：
+
+- 破損した `config.json` / `meta.json`、リンク切れやバックスラッシュ相対パス、`/tmp` / `%TEMP%` やローカル絶対パス（コードフェンス内は除外）、Markdown 書式違反（`config.json` の `"markdown_lint": false` で無効化可）を検出します。
+- `evidence/` の未参照ファイルや大容量ファイル、停滞しきい値（既定 7 日）を超えた未更新タスク、完了済みなのにアクティブなセッションが残るタスク、`TASK.md` 本文にあって `meta.refs` に未登録の参照番号を洗い出します。
+- `doctor --fix`（`--dry-run` プレビューや任意の `--prune-orphaned-evidence` 対応）で安全に修復でき、`list`、`stats`、`INDEX.md` の月別 `<details>` 折りたたみにより長期運用でも見通しを保てます。
+
 ## インストール
 
 Python 3.8+ のみで動作し、外部パッケージは不要です。どちらの導入方法でも同じコアスクリプトを使用します。
 
-### 方法 A：Skill のみ（`SKILL.md` 対応のすべての Agent で利用可能）
+手動設定を省きたい場合は、この GitHub リポジトリ URL を普段使っている Agent に貼り付け、README に沿ってフル Plugin 版をインストールするよう頼むだけで構いません。
+
+### 方法 A：フル Plugin（推奨：`SessionStart` 自動リマインド付き）
+
+プラグインを導入すると、新しいセッション開始時に `.agent-archive/` の有無を自動チェックします。
+
+- **アーカイブあり**：未完了タスクの簡潔なサマリー（最大 8 件＋完了・終了件数＋破損ディレクトリ警告）をコンテキストへ自動注入。Git/SVN/Hg/Perforce/UE サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。
+- **アーカイブなし**：`{}` を返して静かに終了し、トークンを消費しません。
+
+各クライアントへの導入方法：
+
+| クライアント | プラグイン設定 |
+| :--- | :--- |
+| **Antigravity** | リポジトリを `~/.gemini/config/plugins/task-archive/` または `<repo>/.agents/plugins/task-archive/` に配置（ルートの `plugin.json`、`hooks.json`、`rules/AGENTS.md`、`skills/` を読み込み）。 |
+| **Claude Code / WorkBuddy** | プラグインマーケットプレイスとして追加（例：Claude Code で `/plugin marketplace add ichenpipi/task-archive` → `/plugin install task-archive@task-archive`）、または `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` を登録（`skills/` と `hooks/claude-codex-hooks.json` を読み込み）。 |
+| **Codex** | `.codex-plugin/plugin.json` を含むプラグインディレクトリとしてインストール（`skills/` と `hooks/claude-codex-hooks.json` を読み込み）。 |
+| **Cursor** | `.cursor-plugin/plugin.json` で Cursor プラグインとして導入（`skills/` と `hooks/cursor-hooks.json` を自動読み込み）、または方法 B で Skill を導入後に `setup-rules --target .cursor/rules/task-archive.mdc` で常時ルールを有効化し、必要に応じて下の `.cursor/hooks.json` を追加します。 |
+
+任意の `.cursor/hooks.json` 例（Cursor では `"version": 1` とキャメルケース `"sessionStart"` が必須；macOS/Linux は必要に応じて `python3`、Windows の JSON パスは `/` または `\\` を使用）：
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
+      }
+    ]
+  }
+}
+```
+
+### 方法 B：Skill のみ（軽量・`SKILL.md` 対応のすべての Agent で利用可能）
 
 [Agent Skills CLI](https://github.com/vercel-labs/skills#install-a-skill)（Node.js 22.20+）でインストール：
 
@@ -63,37 +128,6 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 `skills/task-archive/` は完全に自己完結しており、外側のプラグインやフックファイルに依存しません。
 
-### 方法 B：フル Plugin（`SessionStart` 自動リマインド付き）
-
-プラグインを導入すると、新しいセッション開始時に `.agent-archive/` の有無を自動チェックします。
-
-- **アーカイブあり**：未完了タスクの簡潔なサマリー（最大 8 件＋完了・終了件数＋破損ディレクトリ警告）をコンテキストへ自動注入。Git/SVN/Hg/Perforce/UE サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。
-- **アーカイブなし**：`{}` を返して静かに終了し、トークンを消費しません。
-
-各クライアントへの導入方法：
-
-| クライアント | プラグイン設定 |
-| :--- | :--- |
-| **Antigravity** | リポジトリを `~/.gemini/config/plugins/task-archive/` または `<repo>/.agents/plugins/task-archive/` に配置（ルートの `plugin.json`、`hooks.json`、`rules/AGENTS.md`、`skills/` を読み込み）。 |
-| **Claude Code / WorkBuddy** | プラグインマーケットプレイスとして追加（例：Claude Code で `/plugin marketplace add ichenpipi/task-archive` → `/plugin install task-archive@task-archive`）、または `.claude-plugin/marketplace.json` / `.claude-plugin/plugin.json` を登録（`skills/` と `hooks/claude-codex-hooks.json` を読み込み）。 |
-| **Codex** | `.codex-plugin/plugin.json` を含むプラグインディレクトリとしてインストール（`skills/` と `hooks/claude-codex-hooks.json` を読み込み）。 |
-| **Cursor** | `.cursor-plugin/plugin.json` で Cursor プラグインとして導入（`skills/` と `hooks/cursor-hooks.json` を自動読み込み）、または方法 A で Skill を導入後に `setup-rules --target .cursor/rules/task-archive.mdc` で常時ルールを有効化し、必要に応じて下の `.cursor/hooks.json` を追加します。 |
-
-任意の `.cursor/hooks.json` 例（Cursor では `"version": 1` とキャメルケース `"sessionStart"` が必須；macOS/Linux は必要に応じて `python3`、Windows の JSON パスは `/` または `\\` を使用）：
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "sessionStart": [
-      {
-        "command": "python -B \"/abs/path/to/task-archive/hooks/session_start.py\" --format cursor"
-      }
-    ]
-  }
-}
-```
-
 ### 動作確認
 
 `<skill directory>` をインストール先の `task-archive` スキルディレクトリに置き換え、環境に応じて `python` を `python3` または `py -3` に変えて実行してください：
@@ -102,7 +136,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 python -B "<skill directory>/scripts/task_archive.py" --help
 ```
 
-その後、新しいセッションで次のように試してください：
+導入後に CLI オプションを暗記する必要はありません。普段通り `/plan` や調査・レビューを進めるだけで節目ごとに自動保存されます。途中で手動保存したいときは `task-archive` と伝えるか、新しいセッションで次のように試してください：
 
 > このモジュールを修正する前に `.agent-archive/` の過去記録を確認し、なければタスクアーカイブを作成してください。
 
@@ -111,14 +145,6 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 1. **Skill トリガー（設定不要）**：`.agent-archive/` があるリポジトリでデバッグ・リファクタリング・設計・レビューを始める前に自動トリガーし、単発の簡単な質問は無視します。
 2. **2 行のプロジェクトルール（`setup-rules`）**：Skill 単体利用に最適。初回承認後に HTML コメントマーカー付きの 2 行ルールを `AGENTS.md`、`CLAUDE.md`、`.cursor/rules/task-archive.mdc` へ追加（`--dry-run`、`--gitignore`、`--remove` 対応）。
 3. **`SessionStart` フック（Antigravity は 2 行ルールも同梱）**：フル Plugin 向け。プロジェクトファイルを一切編集せずにセッション開始時へ未完了タスクを表示し、Antigravity では `rules/AGENTS.md` も自動適用されます。
-
-## 主な機能
-
-- **依存ゼロ**：Python 3.8+ 標準ライブラリのみで実装（`skills/task-archive/scripts/` と `hooks/session_start.py`）。
-- **多言語対応**：10 言語（`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`）を標準内蔵し、テンプレート・索引・診断・`setup-rules`・`SessionStart` フックを一貫してローカライズ。`.agent-archive/config.json` でデフォルト保存および他言語のカスタム上書きも可能です。
-- **1 コマンドでマイルストーン更新**：`checkpoint` 1 回でステータス変更、`CHANGELOG.md` 追記、`SESSIONS.md` 更新、`evidence/` 収集、`TASK.md` ヘッダ同期、リンクおよび Markdown 形式検査、`INDEX.md` 再生成をまとめて実行します。
-- **ホストのセッション ID 不要でも動作**：クライアントから ID を取得できればそのまま使い、取得できない場合は短縮 ID（`YYYYMMDD-<agent>-<6hex>`）を自動発行して同一セッション内で再利用できます。
-- **アーカイブ全体の健全性診断**：`doctor`（`--strict` で問題検出時に終了コード 1）で不正な `config.json` / `meta.json`、リンク切れやバックスラッシュ相対パス、一時パスやローカル絶対パス（コードブロック除外）、Markdown 形式エラー（`config.json` の `"markdown_lint": false` で無効化可能）、滞留タスク、クローズ済みタスクに残るアクティブセッションを一括検出します。
 
 ## ディレクトリ構成
 
@@ -136,6 +162,13 @@ python -B "<skill directory>/scripts/task_archive.py" --help
             ├── reports/
             └── screenshots/
 ```
+
+各タスクフォルダに、新規セッションからの引き継ぎに必要な情報をひとまとめにします：
+
+- **`TASK.md`**：目標、確認済みの現状、計画、進捗、却下した案、検証コマンドをまとめるメイン文書。
+- **`CHANGELOG.md`**：計画の修正、レビュー対応、意思決定の理由を時系列で記録し、同じ落とし穴の再踏みを防ぎます。
+- **`SESSIONS.md`**：参加セッションの軽量索引（ホスト環境変数から自動検出、未取得時は再利用可能な `YYYYMMDD-<agent>-<6hex>` を生成）。会話全文は詰め込みません。
+- **`evidence/`**：検証レポート、ログ、スクリーンショットを相対パスで保管し、一時フォルダ消去後のリンク切れを防ぎます。
 
 ## CLI コマンド一覧
 
