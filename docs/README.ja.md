@@ -1,6 +1,11 @@
-<img src="../assets/logo.svg" alt="task-archive logo" width="72" height="72">
+<!-- markdownlint-disable-next-line MD041 -->
+<div align="center">
+
+<img src="../assets/logo.svg" alt="task-archive logo" width="88" height="88">
 
 # task-archive
+
+AI エージェントにセッションをまたぐタスク記憶を——節目ごとに計画・意思決定・証跡を保存し、いつでも閉じて新しいセッションからそのまま再開できます。
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | 日本語 | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -9,13 +14,13 @@
 [![Languages](https://img.shields.io/badge/languages-10-teal.svg)](../README.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](../LICENSE)
 
-AI コーディングセッションの途中でチャットを閉じても、次のセッションでスムーズに作業を引き継げるようにするタスクアーカイブツールです。
+</div>
 
 `task-archive` は計画、変更履歴、セッションポインタ、テスト証跡をマイルストーンごとに `.agent-archive/` へ保存します。**単体 Agent Skill** としても、**フル Plugin**（Antigravity、Claude Code、Codex、WorkBuddy、Cursor でのセッション開始時自動リマインド付き）としても導入できます。
 
 ## 解決する課題
 
-実際の AI 開発では「完了したので要約してください」と綺麗に終わることは稀です。コンテキストが逸れたり優先順位が変わったりするとタブを閉じて新しいチャットを開き、途中の設計、却下した案、一時フォルダのテスト結果が失われがちです。
+実際の AI セッションでは「完了したので要約してください」と綺麗に終わることは稀です。コンテキストが逸れたり優先順位が変わったりするとタブを閉じて新しいチャットを開き、途中の設計、却下した案、一時フォルダのテスト結果が失われがちです。
 
 `task-archive` は次の 3 点を解決します。
 
@@ -62,7 +67,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 プラグインを導入すると、新しいセッション開始時に `.agent-archive/` の有無を自動チェックします。
 
-- **アーカイブあり**：未完了タスクの簡潔なサマリー（最大 8 件＋完了・終了件数＋破損ディレクトリ警告）をコンテキストへ自動注入。Git サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。
+- **アーカイブあり**：未完了タスクの簡潔なサマリー（最大 8 件＋完了・終了件数＋破損ディレクトリ警告）をコンテキストへ自動注入。Git/SVN/Hg/Perforce/UE サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。
 - **アーカイブなし**：`{}` を返して静かに終了し、トークンを消費しません。
 
 各クライアントへの導入方法：
@@ -138,14 +143,16 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | :--- | :--- |
 | `init` | `tasks/YYYYMMDD_<slug>/` を作成し、初期ドキュメント生成・必要に応じた初回セッション登録・`INDEX.md` 更新を実行 |
 | `search` | キーワード、`--module`、`--status`、`--ref` でタスク検索（`--no-legacy` 指定時を除き `tasks/<id>/legacy/*.md` の移行済み読み取り専用ノートも対象） |
-| `checkpoint` | ステータス、変更履歴、セッション要約、証跡ファイル、`TASK.md` ヘッダ、`INDEX.md` を 1 回で更新 |
+| `checkpoint` | ステータス、変更履歴（`--note` 簡易指定対応）、自動検出セッション要約、証跡ファイル、`TASK.md` ヘッダ、`INDEX.md` を 1 回で更新 |
 | `setup-rules` | `AGENTS.md` / `CLAUDE.md` / `.mdc` や `.claude/`・`.github/` などの隠しルール配下に管理対象の 2 行リマインドルールを追加・更新・削除 |
 | `log-session` | セッション行を追加・更新。引き継ぎ時は `--supersede-active` で旧アクティブセッションを自動置換 |
 | `log-change` | `CHANGELOG.md` に変更・レビュー記録を追記し、チケット参照を統合して `TASK.md` ヘッダを同期 |
 | `collect` | レポート・ログ・スクリーンショットを `evidence/` にコピーし、相対 Markdown リンクを出力 |
 | `set-status` | ステータスと要約を更新し、`TASK.md` ヘッダ同期・任意のセッション終了・リンクおよび Markdown 形式検査を実行 |
-| `doctor` | アーカイブ全体を検査し、`config.json` / メタデータ異常・リンク問題・Markdown 形式エラー・滞留タスク・未終了セッションを一覧化（`--strict` で異常時終了コード 1） |
-| `index` | `<root>/INDEX.md` を再生成し滞留日数を付与（`--save-config` で `--lang` / `--stale-days` を `config.json` に保存） |
+| `doctor` | アーカイブ全体を検査し、`config.json` / メタデータ異常・リンク問題・Markdown 形式・未参照/大容量証跡・滞留タスク・未終了セッションを検出（`--fix` / `--dry-run` で安全修復、`--strict` で異常時終了コード 1） |
+| `index` | `<root>/INDEX.md` を再生成し滞留日数を付与（`--save-config` で `--lang` / `--stale-days` / `--fold-after` を `config.json` に保存） |
+| `list` | `--active`、`--status`、`--module`、`--parent`、`--limit` でタスクを一覧表示（`--json` 対応） |
+| `stats` | タスク件数・滞留/異常数・セッション数・モジュール分布・ディスク使用量（`evidence/` と `legacy/`）を集計（`--json` 対応） |
 
 ## カスタム言語ラベル（`config.json`）
 

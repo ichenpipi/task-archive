@@ -9,6 +9,7 @@ real command-line entrypoint in isolated temporary directories.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -47,20 +48,33 @@ class TaskArchiveCliTestCase(unittest.TestCase):
         self,
         *args: str,
         expect_ok: bool = True,
+        env_overrides: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """
         Executes task_archive.py as a subprocess and asserts the expected exit status.
 
+        Strips host session environment variables by default so tests remain deterministic
+        regardless of which AI coding client executes unittest.
+
         :param args: CLI arguments passed after the script path
         :param expect_ok: Whether the command is expected to exit with code 0
+        :param env_overrides: Optional environment variable overrides for host-env tests
         :returns: CompletedProcess containing captured stdout and stderr
         """
+
+        env = os.environ.copy()
+        for key in ("ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID"):
+            env.pop(key, None)
+
+        if env_overrides:
+            env.update(env_overrides)
 
         proc = subprocess.run(
             [sys.executable, "-B", str(SCRIPT_PATH), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
+            env=env,
         )
         if expect_ok:
             self.assertEqual(
@@ -3237,6 +3251,12 @@ class TaskArchiveCliTestCase(unittest.TestCase):
             archived_report = task_dir / "evidence" / "reports" / "report.txt"
             self.assertTrue(archived_report.is_file())
             self.assertEqual(archived_report.read_text(encoding="utf-8"), "v2 updated\n")
+            # Reference the collected report so step 2 isolates --stale-days 0 without orphaned_evidence
+            r2_task_md = task_dir / "TASK.md"
+            r2_task_md.write_text(
+                r2_task_md.read_text(encoding="utf-8") + "\nSee [report](evidence/reports/report.txt).\n",
+                encoding="utf-8",
+            )
         finally:
             ro_src1.chmod(stat.S_IREAD | stat.S_IWRITE)
 
@@ -3827,6 +3847,990 @@ class TaskArchiveCliTestCase(unittest.TestCase):
         )
         self.assertIn("[invalid_config] config.json:", bad_cfg_doc.stdout)
         self.assertIn("markdown_lint must be a boolean", bad_cfg_doc.stdout)
+
+    def test_v130_host_session_env_autodetect_and_agent_normalization(self) -> None:
+        """
+        Verifies host session environment auto-detection, cross-agent isolation, and agent name normalization.
+        """
+
+        agy_uuid = "11223344-5566-7788-99aa-bbccddeeff00"
+
+        # 1. Omitting --session-id and --agent under ANTIGRAVITY_CONVERSATION_ID auto-registers Antigravity UUID
+        init_proc = self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "zh",
+            "--slug",
+            "env-autodetect",
+            "--title",
+            "Host env session test",
+            "--status",
+            "in_progress",
+            "--summary",
+            "Initial draft plan",
+            "--date",
+            "2026-12-16",
+            env_overrides={"ANTIGRAVITY_CONVERSATION_ID": agy_uuid},
+        )
+        self.assertIn(f"SESSION_ID={agy_uuid}", init_proc.stdout)
+        task_dir = self.archive_root / "tasks" / "20261216_env-autodetect"
+        meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(meta["sessions"]), 1)
+        self.assertEqual(meta["sessions"][0]["agent"], "Antigravity")
+        self.assertEqual(meta["sessions"][0]["session_id"], agy_uuid)
+        sessions_md = (task_dir / "SESSIONS.md").read_text(encoding="utf-8")
+        self.assertIn(f"[`11223344`](conversation://{agy_uuid})", sessions_md)
+
+        # 2. checkpoint with --summary under the same host env automatically refreshes the session summary
+        cp_proc = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_env-autodetect",
+            "--status",
+            "done",
+            "--close-sessions",
+            "--summary",
+            "Final verified summary",
+            "--note",
+            "Completed full regression checks",
+            "--date",
+            "2026-12-16",
+            env_overrides={"ANTIGRAVITY_CONVERSATION_ID": agy_uuid},
+        )
+        self.assertIn(f"SESSION_ID={agy_uuid}", cp_proc.stdout)
+        meta_after = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(meta_after["sessions"]), 1)
+        self.assertEqual(meta_after["sessions"][0]["status"], "done")
+        self.assertEqual(meta_after["sessions"][0]["summary"], "Final verified summary")
+
+        # 3. Explicit --agent Codex must NOT borrow ANTIGRAVITY_CONVERSATION_ID, and lowercase agent names normalize
+        codex_init = self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "explicit-agent",
+            "--title",
+            "Explicit agent isolation",
+            "--status",
+            "in_progress",
+            "--agent",
+            "codex",
+            "--date",
+            "2026-12-16",
+            env_overrides={"ANTIGRAVITY_CONVERSATION_ID": agy_uuid},
+        )
+        self.assertNotIn(agy_uuid, codex_init.stdout)
+        codex_meta = json.loads(
+            (self.archive_root / "tasks" / "20261216_explicit-agent" / "meta.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(codex_meta["sessions"][0]["agent"], "Codex")
+
+        # 4. Lowercase "antigravity" normalizes to "Antigravity" and pairs cleanly with ANTIGRAVITY_CONVERSATION_ID
+        self.run_cli(
+            "log-session",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_explicit-agent",
+            "--agent",
+            "antigravity",
+            "--summary",
+            "Taken over by Antigravity",
+            "--date",
+            "2026-12-16",
+            env_overrides={"ANTIGRAVITY_CONVERSATION_ID": agy_uuid},
+        )
+        codex_meta_2 = json.loads(
+            (self.archive_root / "tasks" / "20261216_explicit-agent" / "meta.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(codex_meta_2["sessions"][-1]["agent"], "Antigravity")
+        self.assertEqual(codex_meta_2["sessions"][-1]["session_id"], agy_uuid)
+
+    def test_v130_checkpoint_summary_sync_note_root_fallback_and_shim(self) -> None:
+        """
+        Verifies sole active session summary sync on --close-sessions, --note shorthand,
+        HINT [changelog_skipped], workspace-root fallback, and plugin-root scripts/task_archive.py shim.
+        """
+
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "en",
+            "--slug",
+            "cp-ergonomics",
+            "--title",
+            "Checkpoint Ergonomics",
+            "--status",
+            "in_progress",
+            "--agent",
+            "Codex",
+            "--session-id",
+            "sess-1",
+            "--summary",
+            "Outdated initial draft",
+            "--date",
+            "2026-12-16",
+        )
+        task_dir = self.archive_root / "tasks" / "20261216_cp-ergonomics"
+
+        # 1. --note cannot be combined with --change-title or --change-summary
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_cp-ergonomics",
+            "--note",
+            "Quick note",
+            "--change-title",
+            "Conflict",
+            "--change-summary",
+            "Conflict",
+            expect_ok=False,
+        )
+
+        # 2. --note appends CHANGELOG.md with localized default heading and accepts --verification
+        note_proc = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_cp-ergonomics",
+            "--note",
+            "Refactored scroll layout",
+            "--verification",
+            "12 tests passed",
+            "--date",
+            "2026-12-16",
+        )
+        self.assertIn("CHANGELOG_DOC=", note_proc.stdout)
+        self.assertNotIn("HINT [changelog_skipped]", note_proc.stdout)
+        changelog_text = (task_dir / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("## 2026-12-16 - Milestone Update", changelog_text)
+        self.assertIn("Refactored scroll layout", changelog_text)
+        self.assertIn("12 tests passed", changelog_text)
+
+        # 3. Passing workspace root (even when workspace has unrelated config.json / tasks/) resolves automatically
+        #    with HINT [root_resolved], and --close-sessions + --summary updates the sole active session summary
+        (self.workspace / "config.json").write_text('{"app": true}\n', encoding="utf-8")
+        (self.workspace / "tasks").mkdir(exist_ok=True)
+        close_proc = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.workspace),
+            "--task",
+            "20261216_cp-ergonomics",
+            "--status",
+            "done",
+            "--close-sessions",
+            "--summary",
+            "Shipped final version",
+            "--date",
+            "2026-12-16",
+        )
+        self.assertIn("HINT [root_resolved]", close_proc.stdout)
+        self.assertIn("HINT [changelog_skipped]", close_proc.stdout)
+        meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["sessions"][0]["status"], "done")
+        self.assertEqual(meta["sessions"][0]["summary"], "Shipped final version")
+
+        # 4. Plugin-root forwarding shim scripts/task_archive.py executes doctor cleanly
+        shim_script = SCRIPT_PATH.parent.parent.parent.parent / "scripts" / "task_archive.py"
+        self.assertTrue(shim_script.is_file(), f"Missing forwarding shim: {shim_script}")
+        env = os.environ.copy()
+        for key in ("ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID"):
+            env.pop(key, None)
+
+        shim_proc = subprocess.run(
+            [sys.executable, "-B", str(shim_script), "doctor", "--root", str(self.archive_root), "--today", "2026-12-16", "--strict"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        self.assertEqual(shim_proc.returncode, 0, f"Shim failed: {shim_proc.stdout}\n{shim_proc.stderr}")
+        self.assertIn("FINDINGS=0", shim_proc.stdout)
+
+    def test_v130_doctor_evidence_audits_untracked_refs_and_collect_size_hint(self) -> None:
+        """
+        Verifies orphaned_evidence, oversized_evidence, max_evidence_mb config validation,
+        non-blocking untracked_ref advisories, and collect large-file size hints.
+        """
+
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "en",
+            "--slug",
+            "evidence-audit",
+            "--title",
+            "Evidence Audit",
+            "--status",
+            "in_progress",
+            "--ref",
+            "CL:100001",
+            "--date",
+            "2026-12-16",
+        )
+        task_dir = self.archive_root / "tasks" / "20261216_evidence-audit"
+
+        # 1. Create a small referenced screenshot (with space in filename), an orphan screenshot, and a >2 MiB report
+        src_ref = self.workspace / "final shot.png"
+        src_ref.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 128)
+        src_orphan = self.workspace / "unused_tmp.png"
+        src_orphan.write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 128)
+        src_large = self.workspace / "huge_log.txt"
+        src_large.write_bytes(b"A" * (2 * 1024 * 1024 + 512 * 1024))
+
+        collect_proc = self.run_cli(
+            "collect",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_evidence-audit",
+            "--from",
+            str(src_ref),
+            "--from",
+            str(src_orphan),
+            "--from",
+            str(src_large),
+            "--date",
+            "2026-12-16",
+        )
+        self.assertIn("HINT [large_evidence]", collect_proc.stdout)
+        self.assertIn("evidence/reports/huge_log.txt", collect_proc.stdout)
+
+        # Reference final shot.png (encoded) and huge_log.txt, plus mention untracked CL 200002 & PR#88
+        task_md = task_dir / "TASK.md"
+        task_md.write_text(
+            task_md.read_text(encoding="utf-8")
+            + "\nSee [final](evidence/screenshots/final%20shot.png) and [log](evidence/reports/huge_log.txt).\n"
+            + "Follow-up in CL 200002 and PR#88 (already tracked CL 100001).\n",
+            encoding="utf-8",
+        )
+
+        # 2. doctor flags unused_tmp.png as orphaned_evidence, huge_log.txt under --max-evidence-mb 2,
+        #    and emits untracked_ref as ADVISORY without inflating FINDINGS
+        doc_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--max-evidence-mb",
+            "2",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("FINDINGS=2", doc_proc.stdout)
+        self.assertIn("[orphaned_evidence] 20261216_evidence-audit:", doc_proc.stdout)
+        self.assertIn("unused_tmp.png", doc_proc.stdout)
+        self.assertNotIn("final shot.png", doc_proc.stdout)
+        self.assertIn("[oversized_evidence] 20261216_evidence-audit:", doc_proc.stdout)
+        self.assertIn("huge_log.txt", doc_proc.stdout)
+        self.assertIn("ADVISORIES=1", doc_proc.stdout)
+        self.assertIn("CL:200002", doc_proc.stdout)
+        self.assertIn("PR#88", doc_proc.stdout)
+        self.assertNotIn("100001", doc_proc.stdout)
+
+        # 3. Removing orphan + setting max_evidence_mb=0 passes --strict even with ADVISORY present
+        (task_dir / "evidence" / "screenshots" / "unused_tmp.png").unlink()
+        cfg_path = self.archive_root / "config.json"
+        cfg_path.write_text('{"lang": "en", "max_evidence_mb": 0}\n', encoding="utf-8")
+        ok_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", ok_doc.stdout)
+        self.assertIn("ADVISORIES=1", ok_doc.stdout)
+
+        # 4. Invalid max_evidence_mb in config.json is caught by invalid_config
+        cfg_path.write_text('{"lang": "en", "max_evidence_mb": -1}\n', encoding="utf-8")
+        bad_cfg = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("max_evidence_mb must be a finite non-negative number", bad_cfg.stdout)
+
+    def test_v130_doctor_fix_dry_run_and_prune_orphaned_evidence(self) -> None:
+        """
+        Verifies doctor --fix --dry-run preview, safe --fix (H1 restore + lingering session settlement),
+        opt-in --prune-orphaned-evidence, and option validation guards.
+        """
+
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "en",
+            "--slug",
+            "fixable-task",
+            "--title",
+            "Fixable Archive Task",
+            "--status",
+            "in_progress",
+            "--agent",
+            "Codex",
+            "--session-id",
+            "fix-sess",
+            "--date",
+            "2026-12-16",
+        )
+        task_dir = self.archive_root / "tasks" / "20261216_fixable-task"
+
+        # Introduce three issues: closed task with lingering active session, stripped H1, and orphaned screenshot
+        self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_fixable-task",
+            "--status",
+            "done",
+            "--date",
+            "2026-12-16",
+        )
+        task_md = task_dir / "TASK.md"
+        raw_lines = task_md.read_text(encoding="utf-8").splitlines()
+        task_md.write_text("\n".join(raw_lines[2:]) + "\n", encoding="utf-8")
+
+        ev_dir = task_dir / "evidence" / "screenshots"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        orphan_file = ev_dir / "stale_capture.png"
+        orphan_file.write_bytes(b"PNG")
+
+        # 1. --dry-run / --prune-orphaned-evidence require --fix
+        self.run_cli("doctor", "--root", str(self.archive_root), "--dry-run", expect_ok=False)
+        self.run_cli("doctor", "--root", str(self.archive_root), "--prune-orphaned-evidence", expect_ok=False)
+
+        # 2. --fix --dry-run reports all 3 planned fixes without mutating disk
+        dry_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--fix",
+            "--prune-orphaned-evidence",
+            "--dry-run",
+        )
+        self.assertIn("FIX_MODE=dry-run", dry_proc.stdout)
+        self.assertIn("WOULD_FIX=3", dry_proc.stdout)
+        self.assertTrue(orphan_file.exists())
+        self.assertFalse(task_md.read_text(encoding="utf-8").startswith("# "))
+
+        # 3. Default --fix repairs H1 and lingering sessions while leaving orphan evidence untouched
+        fix_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--fix",
+        )
+        self.assertIn("FIX_MODE=apply", fix_proc.stdout)
+        self.assertIn("FIXED_COUNT=2", fix_proc.stdout)
+        self.assertIn("FINDINGS=1", fix_proc.stdout)
+        self.assertIn("[orphaned_evidence]", fix_proc.stdout)
+        self.assertTrue(task_md.read_text(encoding="utf-8").startswith("# Fixable Archive Task"))
+        self.assertTrue(orphan_file.exists())
+        meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["sessions"][0]["status"], "done")
+
+        # 4. --fix --prune-orphaned-evidence deletes the unreferenced file and passes --strict cleanly
+        prune_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--fix",
+            "--prune-orphaned-evidence",
+            "--strict",
+        )
+        self.assertIn("FIXED_COUNT=1", prune_proc.stdout)
+        self.assertIn("FINDINGS=0", prune_proc.stdout)
+        self.assertFalse(orphan_file.exists())
+
+    def test_v130_task_lineage_parent_related_and_doctor_validation(self) -> None:
+        """
+        Verifies parent/related_tasks metadata, TASK.md relative links, checkpoint updates,
+        and doctor broken_relation / self-reference / type validation.
+        """
+
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "zh",
+            "--slug",
+            "epic-input",
+            "--title",
+            "输入系统总专题",
+            "--module",
+            "Input",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-10",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "peer-hud",
+            "--title",
+            "HUD 联动",
+            "--module",
+            "UI",
+            "--status",
+            "done",
+            "--date",
+            "2026-12-12",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "child-scroll",
+            "--title",
+            "滚轮拦截子任务",
+            "--module",
+            "Input",
+            "--status",
+            "in_progress",
+            "--parent",
+            "20261210_epic-input",
+            "--related",
+            "20261212_peer-hud",
+            "--date",
+            "2026-12-16",
+        )
+        child_dir = self.archive_root / "tasks" / "20261216_child-scroll"
+        child_md = (child_dir / "TASK.md").read_text(encoding="utf-8")
+        self.assertIn("[20261210_epic-input](../20261210_epic-input/TASK.md)", child_md)
+        self.assertIn("[20261212_peer-hud](../20261212_peer-hud/TASK.md)", child_md)
+
+        # 1. Valid relations pass doctor --strict cleanly (including relative link scan)
+        clean_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", clean_doc.stdout)
+
+        # 2. Missing target rejected upfront on init/checkpoint; checkpoint --parent "" clears parent
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "bad-parent",
+            "--title",
+            "Bad Parent",
+            "--parent",
+            "20261201_nonexistent",
+            expect_ok=False,
+        )
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_child-scroll",
+            "--parent",
+            "",
+            "--date",
+            "2026-12-16",
+        )
+        cleared_meta = json.loads((child_dir / "meta.json").read_text(encoding="utf-8"))
+        self.assertNotIn("parent", cleared_meta)
+        self.assertNotIn("20261210_epic-input", (child_dir / "TASK.md").read_text(encoding="utf-8"))
+
+        # 3. doctor catches missing relation targets and self-references under broken_relation
+        cleared_meta["parent"] = "20261216_child-scroll"
+        cleared_meta["related_tasks"] = ["20261201_deleted-task"]
+        (child_dir / "meta.json").write_text(json.dumps(cleared_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        broken_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("[broken_relation] 20261216_child-scroll:", broken_doc.stdout)
+        self.assertIn("20261201_deleted-task", broken_doc.stdout)
+
+    def test_v130_list_and_stats_subcommands_plain_and_json(self) -> None:
+        """
+        Verifies list filters (--active, --parent, --module, --limit, --json) and stats summary/disk metrics.
+        """
+
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "en",
+            "--slug",
+            "epic-core",
+            "--title",
+            "Core Epic",
+            "--module",
+            "Core",
+            "--status",
+            "in_progress",
+            "--agent",
+            "Codex",
+            "--date",
+            "2026-12-01",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "child-ui",
+            "--title",
+            "Child UI",
+            "--module",
+            "UI",
+            "--status",
+            "in_progress",
+            "--parent",
+            "20261201_epic-core",
+            "--date",
+            "2026-12-15",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "done-task",
+            "--title",
+            "Done Task",
+            "--module",
+            "Core",
+            "--status",
+            "done",
+            "--date",
+            "2026-12-14",
+        )
+
+        # Seed one evidence file and one legacy file for disk footprint verification
+        ev_file = self.archive_root / "tasks" / "20261215_child-ui" / "evidence" / "reports" / "out.txt"
+        ev_file.parent.mkdir(parents=True, exist_ok=True)
+        ev_file.write_bytes(b"X" * 4096)
+        leg_file = self.archive_root / "tasks" / "20261201_epic-core" / "legacy" / "old.md"
+        leg_file.parent.mkdir(parents=True, exist_ok=True)
+        leg_file.write_bytes(b"Y" * 2048)
+
+        # 1. list --active + --status conflict guard, --parent filter, and clean JSON via workspace-root fallback
+        self.run_cli(
+            "list",
+            "--root",
+            str(self.archive_root),
+            "--active",
+            "--status",
+            "done",
+            expect_ok=False,
+        )
+        active_proc = self.run_cli("list", "--root", str(self.archive_root), "--active")
+        self.assertIn("COUNT=2", active_proc.stdout)
+        self.assertIn("20261215_child-ui", active_proc.stdout)
+        self.assertIn("parent=20261201_epic-core", active_proc.stdout)
+        self.assertNotIn("20261214_done-task", active_proc.stdout)
+
+        parent_json_proc = self.run_cli(
+            "list",
+            "--root",
+            str(self.workspace),
+            "--parent",
+            "20261201_epic-core",
+            "--limit",
+            "1",
+            "--json",
+        )
+        parsed_list = json.loads(parent_json_proc.stdout)
+        self.assertEqual(parsed_list["count"], 1)
+        self.assertEqual(parsed_list["tasks"][0]["id"], "20261215_child-ui")
+
+        # 2. stats plain text and JSON report task counts, stale count, sessions, modules, and disk footprint
+        stats_plain = self.run_cli(
+            "stats",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+        )
+        self.assertIn("# Archive Statistics", stats_plain.stdout)
+        self.assertIn("Core: 2", stats_plain.stdout)
+
+        stats_json_proc = self.run_cli(
+            "stats",
+            "--root",
+            str(self.workspace),
+            "--today",
+            "2026-12-16",
+            "--json",
+        )
+        stats_data = json.loads(stats_json_proc.stdout)
+        self.assertEqual(stats_data["tasks"]["total"], 3)
+        self.assertEqual(stats_data["tasks"]["active"], 2)
+        self.assertEqual(stats_data["tasks"]["done"], 1)
+        self.assertEqual(stats_data["tasks"]["stale"], 1)
+        self.assertEqual(stats_data["sessions"]["active"], 1)
+        self.assertEqual(stats_data["disk"]["evidence_files"], 1)
+        self.assertEqual(stats_data["disk"]["evidence_bytes"], 4096)
+        self.assertEqual(stats_data["disk"]["legacy_files"], 1)
+        self.assertEqual(stats_data["disk"]["legacy_bytes"], 2048)
+
+    def test_v130_index_monthly_folding_threshold_and_config_validation(self) -> None:
+        """
+        Verifies INDEX.md monthly <details> folding above index_fold_after, 0 disabling,
+        Markdown lint cleanliness of folded output, and config.json validation.
+        """
+
+        sys.path.insert(0, str(SCRIPT_PATH.parent))
+        import markdown_lint
+
+        for idx, (dt, slug) in enumerate(
+            [
+                ("2026-12-15", "dec-new"),
+                ("2026-12-10", "dec-mid"),
+                ("2026-11-20", "nov-old"),
+                ("2026-10-05", "oct-old"),
+            ],
+            start=1,
+        ):
+            self.run_cli(
+                "init",
+                "--root",
+                str(self.archive_root),
+                "--lang",
+                "en",
+                "--slug",
+                slug,
+                "--title",
+                f"Completed Task {idx}",
+                "--status",
+                "done",
+                "--date",
+                dt,
+            )
+
+        # 1. Default threshold (20) renders flat table without <details>
+        flat_index = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertNotIn("<details>", flat_index)
+
+        # 2. --fold-after 2 --save-config keeps top 2 inline, folds 2026-11 and 2026-10 by month, and passes lint
+        self.run_cli(
+            "index",
+            "--root",
+            str(self.archive_root),
+            "--fold-after",
+            "2",
+            "--save-config",
+            "--today",
+            "2026-12-16",
+        )
+        cfg = json.loads((self.archive_root / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["index_fold_after"], 2)
+
+        folded_index = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertIn("<summary>Older completed tasks (2026-11, 1)</summary>", folded_index)
+        self.assertIn("<summary>Older completed tasks (2026-10, 1)</summary>", folded_index)
+        self.assertEqual(folded_index.count("<details>"), 2)
+        md_issues = markdown_lint.lint_markdown_text(folded_index)
+        self.assertEqual(md_issues, [], f"Folded INDEX.md had markdown lint issues: {md_issues}")
+
+        # 3. --fold-after 0 disables folding cleanly
+        self.run_cli(
+            "index",
+            "--root",
+            str(self.archive_root),
+            "--fold-after",
+            "0",
+            "--today",
+            "2026-12-16",
+        )
+        unfolded_index = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertNotIn("<details>", unfolded_index)
+
+        # 4. Invalid index_fold_after in config.json is flagged by doctor invalid_config
+        (self.archive_root / "config.json").write_text('{"lang": "en", "index_fold_after": true}\n', encoding="utf-8")
+        bad_cfg = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("index_fold_after must be a non-negative integer", bad_cfg.stdout)
+
+    def test_v130_round1_clean_room_regressions(self) -> None:
+        """
+        Verifies all Round 1 clean-room fixes: unreadable-doc orphan safety, CommonMark escaped &
+        prefix-boundary evidence matching, invalid parent/related_tasks meta tolerance, H1 pre-content
+        no-op fix accuracy, set-status/checkpoint session-summary & resurrection guards, workspace
+        index.md collision, cross-newline ref false positives, multi-host env priority, shim exit codes,
+        and non-English locale warn_md_fence_language tab-escape absence.
+        """
+
+        import task_archive as ta
+
+        # 1. All 9 non-English locales must have ```text without literal TAB corruption in warn_md_fence_language
+        for lang in ta.BUILTIN_LANGS:
+            if lang == "en":
+                continue
+
+            raw_pack = json.loads((ta.LOCALES_DIR / f"{lang}.json").read_text(encoding="utf-8"))
+            self.assertNotIn("\t", raw_pack["warn_md_fence_language"], f"Literal tab in {lang}.json")
+            self.assertIn("```text", raw_pack["warn_md_fence_language"], f"Missing ```text in {lang}.json")
+
+        # 2. Seed task with CommonMark escaped link, prefix-similar evidence, cross-newline Review heading,
+        #    and workspace docs index.md collision
+        (self.workspace / "index.md").write_text("# Docs Home\n", encoding="utf-8")
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "en",
+            "--slug",
+            "cr-r1",
+            "--title",
+            "Clean Room Round 1",
+            "--status",
+            "in_progress",
+            "--agent",
+            "Codex",
+            "--session-id",
+            "s-orig",
+            "--summary",
+            "Draft summary",
+            "--date",
+            "2026-12-16",
+        )
+        task_dir = self.archive_root / "tasks" / "20261216_cr-r1"
+        ev_reports = task_dir / "evidence" / "reports"
+        ev_reports.mkdir(parents=True, exist_ok=True)
+        escaped_file = ev_reports / "a(1).txt"
+        escaped_file.write_text("ok\n", encoding="utf-8")
+        titled_file = ev_reports / "titled.log"
+        titled_file.write_text("titled\n", encoding="utf-8")
+        dot_prefix_file = ev_reports / "dot_inline.log"
+        dot_prefix_file.write_text("dot\n", encoding="utf-8")
+        sentence_end_file = ev_reports / "sentence_end.log"
+        sentence_end_file.write_text("end\n", encoding="utf-8")
+        (ev_reports / "run.log.bak").write_text("backup\n", encoding="utf-8")
+        orphan_prefix = ev_reports / "run.log"
+        orphan_prefix.write_text("unused\n", encoding="utf-8")
+
+        task_md = task_dir / "TASK.md"
+        task_md.write_text(
+            task_md.read_text(encoding="utf-8")
+            + "\nSee [escaped](evidence/reports/a\\(1\\).txt), "
+            + '[titled](./evidence/reports/titled.log "Test report"), '
+            + "`./evidence/reports/dot_inline.log`, "
+            + "and [bak](evidence/reports/run.log.bak). "
+            + "Details in evidence/reports/sentence_end.log.\n\n"
+            + "## Code Review\n\n2026-12-16: verified no cross-newline ref false positive.\n",
+            encoding="utf-8",
+        )
+
+        # Workspace-root fallback skips unrelated docs index.md (no tasks/ beside it),
+        # escaped/titled/dot-prefixed/sentence-end refs are NOT orphaned, run.log IS orphaned,
+        # and "## Code Review\n\n2026-12-16" produces zero ADVISORIES
+        doc_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.workspace),
+            "--today",
+            "2026-12-16",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("HINT [root_resolved]", doc_proc.stdout)
+        self.assertIn("FINDINGS=1", doc_proc.stdout)
+        self.assertIn("run.log", doc_proc.stdout)
+        self.assertNotIn("a(1).txt", doc_proc.stdout)
+        self.assertNotIn("titled.log", doc_proc.stdout)
+        self.assertNotIn("dot_inline.log", doc_proc.stdout)
+        self.assertNotIn("sentence_end.log", doc_proc.stdout)
+        self.assertNotIn("ADVISORIES=", doc_proc.stdout)
+
+        # 3. Unreadable CHANGELOG.md must abort orphan pruning rather than deleting valid evidence
+        chg_path = task_dir / "CHANGELOG.md"
+        orig_chg = chg_path.read_bytes()
+        chg_path.write_bytes(b"\xff\xfe invalid utf-8")
+        try:
+            safe_prune = self.run_cli(
+                "doctor",
+                "--root",
+                str(self.archive_root),
+                "--today",
+                "2026-12-16",
+                "--fix",
+                "--prune-orphaned-evidence",
+            )
+            self.assertIn("FIXED_COUNT=0", safe_prune.stdout)
+            self.assertTrue(escaped_file.exists())
+            self.assertTrue(orphan_prefix.exists())
+        finally:
+            chg_path.write_bytes(orig_chg)
+            orphan_prefix.unlink()
+
+        # 4. Content before an existing H1 must NOT cause doctor --fix to report a phantom FIXED_COUNT=1
+        orig_task_md = task_md.read_text(encoding="utf-8")
+        task_md.write_text("Intro note before heading\n\n" + orig_task_md, encoding="utf-8")
+        phantom_fix = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-16",
+            "--fix",
+        )
+        self.assertIn("FIXED_COUNT=0", phantom_fix.stdout)
+        task_md.write_text(orig_task_md, encoding="utf-8")
+
+        # 5. Invalid parent/related_tasks types in meta.json must not crash checkpoint/list
+        meta_path = task_dir / "meta.json"
+        corrupt_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        corrupt_meta["parent"] = 123
+        corrupt_meta["related_tasks"] = "20261210_not_a_list"
+        meta_path.write_text(json.dumps(corrupt_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        list_ok = self.run_cli("list", "--root", str(self.archive_root), "--json")
+        self.assertEqual(json.loads(list_ok.stdout)["tasks"][0]["related_tasks"], [])
+        bad_rel_doc = self.run_cli("doctor", "--root", str(self.archive_root), "--strict", expect_ok=False)
+        self.assertIn("`parent`", bad_rel_doc.stdout)
+        self.assertIn("`related_tasks`", bad_rel_doc.stdout)
+        # Clean up corrupt meta via checkpoint
+        self.run_cli("checkpoint", "--root", str(self.archive_root), "--task", "20261216_cr-r1", "--date", "2026-12-16")
+
+        # 6. checkpoint --session-summary with --close-sessions on non-closed status keeps explicit session summary
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_cr-r1",
+            "--status",
+            "in_progress",
+            "--summary",
+            "Task level summary",
+            "--agent",
+            "Codex",
+            "--session-id",
+            "s-orig",
+            "--session-summary",
+            "Explicit session summary",
+            "--close-sessions",
+            "--date",
+            "2026-12-16",
+        )
+        meta_s = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(meta_s["sessions"][0]["status"], "done")
+        self.assertEqual(meta_s["sessions"][0]["summary"], "Explicit session summary")
+
+        # 7. Host env var must NOT resurrect a superseded/done session on metadata-only checkpoint,
+        #    and multi-host env prefers explicit --agent's matching env var
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_cr-r1",
+            "--tags",
+            "cleanup",
+            "--date",
+            "2026-12-16",
+            env_overrides={"CODEX_THREAD_ID": "s-orig"},
+        )
+        meta_no_resurrect = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(meta_no_resurrect["sessions"][0]["status"], "done")
+
+        self.run_cli(
+            "log-session",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_cr-r1",
+            "--agent",
+            "Codex",
+            "--summary",
+            "Codex inside Antigravity terminal",
+            "--date",
+            "2026-12-16",
+            env_overrides={
+                "ANTIGRAVITY_CONVERSATION_ID": "11111111-2222-3333-4444-555555555555",
+                "CODEX_THREAD_ID": "codex-nested-99",
+            },
+        )
+        meta_nested = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(meta_nested["sessions"][-1]["session_id"], "codex-nested-99")
+        self.assertEqual(meta_nested["sessions"][-1]["status"], "active")
+
+        # 8. set-status --close-sessions --summary syncs sole active session even when host env holds a different ID
+        self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261216_cr-r1",
+            "--status",
+            "done",
+            "--close-sessions",
+            "--summary",
+            "Closed from another session",
+            "--date",
+            "2026-12-16",
+            env_overrides={"ANTIGRAVITY_CONVERSATION_ID": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+        )
+        meta_closed = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(meta_closed["sessions"][-1]["status"], "done")
+        self.assertEqual(meta_closed["sessions"][-1]["summary"], "Closed from another session")
+
+        # 9. Forwarding shim propagates non-zero exit codes cleanly
+        shim_script = SCRIPT_PATH.parent.parent.parent.parent / "scripts" / "task_archive.py"
+        shim_fail = subprocess.run(
+            [sys.executable, "-B", str(shim_script), "doctor", "--root", str(self.archive_root), "--dry-run"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(shim_fail.returncode, 0)
 
 
 if __name__ == "__main__":

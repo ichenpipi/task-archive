@@ -1,6 +1,11 @@
-<img src="../assets/logo.svg" alt="task-archive logo" width="72" height="72">
+<!-- markdownlint-disable-next-line MD041 -->
+<div align="center">
+
+<img src="../assets/logo.svg" alt="task-archive logo" width="88" height="88">
 
 # task-archive
+
+给 AI Agent 装上跨会话任务记忆——在每个关键节点沉淀方案、决策与证据，随时关掉会话，另开新对话也能自动接上进度。
 
 [English](../README.md) | 简体中文 | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -9,13 +14,13 @@
 [![Languages](https://img.shields.io/badge/languages-10-teal.svg)](../README.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](../LICENSE)
 
-给 AI 编程会话做任务归档的工具：到关键节点就存下来，随时关掉、另开新会话也能直接接上。
+</div>
 
 支持两种安装方式：**只装 Skill**（适用于所有支持 `SKILL.md` 的 Agent），或**安装完整插件**（在 Antigravity、Claude Code、Codex、WorkBuddy 和 Cursor 中，开新会话会自动提醒未完成任务）。
 
 ## 解决什么问题？
 
-平时和 AI 写代码，很少会正经说一句“好了，帮我总结一下”。聊偏了或者上下文太长，通常直接关掉另开新会话，前面定好的方案、踩过的坑和临时目录里的测试报告就跟着丢了。
+平时和 AI 协作处理复杂任务，很少会正经说一句“好了，帮我总结一下”。聊偏了或者上下文太长，通常直接关掉另开新会话，前面定好的方案、踩过的坑和临时目录里的测试报告就跟着丢了。
 
 `task-archive` 主要解决三件事：
 
@@ -62,7 +67,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 装完插件后，每次新开会话都会自动看一眼当前工作区有没有 `.agent-archive/`：
 
-- **有归档**：自动把未结束任务（最多 8 条）、完成进度统计以及异常目录提醒带入新会话，支持在 Git 子目录中向上查找和多工作区汇总。
+- **有归档**：自动把未结束任务（最多 8 条）、完成进度统计以及异常目录提醒带入新会话，支持在 Git/SVN/Hg/Perforce/UE 子目录中向上查找和多工作区汇总。
 - **没归档**：静默输出 `{}` 退出，不占任何 Token，也不打扰其他项目。
 
 各客户端安装位置：
@@ -138,14 +143,16 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | :--- | :--- |
 | `init` | 创建 `tasks/YYYYMMDD_<slug>/` 目录、生成初始文档、按需登记首个会话并刷新 `INDEX.md` |
 | `search` | 按关键词、`--module`、`--status` 或 `--ref` 搜索任务（默认一并检索 `tasks/<id>/legacy/*.md` 中的历史旧文档，加 `--no-legacy` 可跳过） |
-| `checkpoint` | 一条命令同步完成改状态、写变更记录、刷新会话摘要、收集证据、同步头部和更新索引 |
+| `checkpoint` | 一条命令同步完成改状态、写变更记录（支持 `--note` 快捷记录）、自动探测并刷新会话摘要、收集证据、同步头部和更新索引 |
 | `setup-rules` | 在 `AGENTS.md` / `CLAUDE.md` / `.mdc` 或 `.claude/`、`.github/` 等隐藏规则目录中写入、更新或一键移除带起止标记的 2 行提醒规则 |
 | `log-session` | 登记或更新会话记录；新会话接手时加 `--supersede-active` 把旧会话标成“已接替” |
 | `log-change` | 向 `CHANGELOG.md` 追加修订或复审记录、合并单号并同步 `TASK.md` 头部 |
 | `collect` | 把报告、日志或截图复制到 `evidence/` 并打印相对路径 Markdown 链接 |
 | `set-status` | 修改状态和摘要、同步 `TASK.md` 头部、可选关闭活跃会话并检查链接与 Markdown 格式 |
-| `doctor` | 扫描整个归档库，列出 `config.json` / 元数据异常、断链、Markdown 格式问题、停滞任务和未关闭会话（加 `--strict` 有问题时退出 1） |
-| `index` | 重建 `<root>/INDEX.md` 并标注停滞天数（加 `--save-config` 可把 `--lang` 和 `--stale-days` 写入 `config.json`） |
+| `doctor` | 扫描整个归档库，列出 `config.json` / 元数据异常、断链、Markdown 格式问题、未引用或过大的证据文件、停滞任务和未关闭会话（支持 `--fix` / `--dry-run` 自动修复；`--strict` 有问题时退出 1） |
+| `index` | 重建 `<root>/INDEX.md` 并标注停滞天数（加 `--save-config` 可把 `--lang`、`--stale-days` 和 `--fold-after` 写入 `config.json`） |
+| `list` | 按 `--active`、`--status`、`--module`、`--parent`、`--limit` 筛选查看任务，支持 `--json` 输出 |
+| `stats` | 汇总各状态与停滞任务数、会话数、模块分布及磁盘占用（含 `evidence/` 与 `legacy/`），支持 `--json` |
 
 ## 自定义语言文案（`config.json`）
 

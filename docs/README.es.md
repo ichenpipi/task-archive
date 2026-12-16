@@ -1,6 +1,11 @@
-<img src="../assets/logo.svg" alt="task-archive logo" width="72" height="72">
+<!-- markdownlint-disable-next-line MD041 -->
+<div align="center">
+
+<img src="../assets/logo.svg" alt="task-archive logo" width="88" height="88">
 
 # task-archive
+
+Memoria persistente de tareas para agentes de IA: guarda planes, decisiones y evidencia en cada hito para que cualquier nueva sesión retome el trabajo justo donde lo dejaste.
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | Español | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -9,7 +14,7 @@
 [![Languages](https://img.shields.io/badge/languages-10-teal.svg)](../README.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](../LICENSE)
 
-Evita perder el hilo de tus tareas de programación con IA cuando cierras una sesión a medias y abres una nueva.
+</div>
 
 `task-archive` guarda planes, revisiones, punteros de sesión y evidencia de pruebas en `.agent-archive/` en cada hito natural. Puedes instalarlo como **Agent Skill independiente** o como **Plugin completo** (con recordatorio automático al inicio de sesión en Antigravity, Claude Code, Codex, WorkBuddy y Cursor).
 
@@ -62,7 +67,7 @@ O copia `skills/task-archive/` (`SKILL.md`, `scripts/` y `locales/`) en la carpe
 
 Al instalarlo como plugin, cada nueva sesión comprueba automáticamente si existe `.agent-archive/`:
 
-- **Archivo encontrado**: inyecta un resumen compacto (hasta 8 tareas abiertas, conteo de completadas/cerradas y avisos de carpetas dañadas), con soporte para subdirectorios Git y espacios de trabajo multirraíz.
+- **Archivo encontrado**: inyecta un resumen compacto (hasta 8 tareas abiertas, conteo de completadas/cerradas y avisos de carpetas dañadas), con soporte para subdirectorios Git/SVN/Hg/Perforce/UE y espacios de trabajo multirraíz.
 - **Sin archivo**: finaliza silenciosamente con `{}` y cero consumo de tokens.
 
 Configuración por cliente:
@@ -138,14 +143,16 @@ Luego prueba en una sesión nueva:
 | :--- | :--- |
 | `init` | Crea `tasks/YYYYMMDD_<slug>/`, genera los archivos iniciales, registra opcionalmente la sesión inicial y actualiza `INDEX.md` |
 | `search` | Busca tareas por palabra clave, `--module`, `--status` o `--ref` (incluye notas migradas opcionales en `tasks/<id>/legacy/*.md` salvo con `--no-legacy`) |
-| `checkpoint` | Actualiza estado, changelog, resumen de sesión, evidencia, cabecera de `TASK.md` e `INDEX.md` en una llamada |
+| `checkpoint` | Actualiza estado, changelog (`--note` o `--change-title`/`--change-summary`), resumen de sesión autodetectado, evidencia, cabecera de `TASK.md` e `INDEX.md` en una llamada |
 | `setup-rules` | Añade, actualiza o elimina limpiamente la regla gestionada de 2 líneas en `AGENTS.md`, `CLAUDE.md`, `.mdc` o carpetas ocultas de reglas (`.claude/`, `.github/`, `.codex/`, `.agents/`) |
 | `log-session` | Añade o actualiza una fila de sesión; usa `--supersede-active` al relevar una tarea interrumpida |
 | `log-change` | Añade una nota de iteración o revisión a `CHANGELOG.md`, fusiona referencias y sincroniza la cabecera de `TASK.md` |
 | `collect` | Copia informes, logs o capturas a `evidence/` e imprime enlaces Markdown relativos |
 | `set-status` | Actualiza estado y resumen, sincroniza la cabecera de `TASK.md`, cierra sesiones activas opcionalmente y revisa enlaces y formato Markdown |
-| `doctor` | Audita todo el archivo por `config.json` o metadatos inválidos, riesgos de enlaces, problemas de formato Markdown, tareas estancadas y sesiones abiertas (`--strict` sale con código 1) |
-| `index` | Regenera `<root>/INDEX.md` con marcas de inactividad (usa `--save-config` para guardar `--lang` / `--stale-days` en `config.json`) |
+| `doctor` | Audita todo el archivo por `config.json` o metadatos inválidos, riesgos de enlaces, formato Markdown, evidencias huérfanas o sobredimensionadas, tareas estancadas y sesiones abiertas (`--fix` / `--dry-run` repara de forma segura; `--strict` sale con código 1) |
+| `index` | Regenera `<root>/INDEX.md` con marcas de inactividad (usa `--save-config` para guardar `--lang` / `--stale-days` / `--fold-after` en `config.json`) |
+| `list` | Lista tareas con filtros `--active`, `--status`, `--module`, `--parent`, `--limit` y salida `--json` |
+| `stats` | Resume conteos de tareas, sesiones, módulos y uso de disco (`evidence/` y `legacy/`), con soporte `--json` |
 
 ## Etiquetas de idioma personalizadas (`config.json`)
 

@@ -28,6 +28,19 @@ MAX_SUMMARY_CHARS = 100
 # Maximum stdin payload size read from host hook invocation (1 MiB)
 MAX_STDIN_BYTES = 1024 * 1024
 
+# Repository/workspace boundary markers allowing safe upward archive lookup
+PROJECT_BOUNDARY_MARKERS = (
+    ".git",
+    ".svn",
+    ".hg",
+    ".p4config",
+    ".ugs",
+    ".uedependencies",
+)
+
+# Maximum number of open task IDs listed inline in a PreCompact reminder
+MAX_PRE_COMPACT_TASKS = 3
+
 # Resolve sibling task_archive.py module without requiring installation as a package
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 
@@ -201,19 +214,82 @@ def validate_hook_root_name(raw_root_name: str) -> str:
     return "/".join(segments)
 
 
-def find_git_repo_root(start_dir: Path) -> Path | None:
+def is_antigravity_subagent(payload: dict[str, Any]) -> bool:
     """
-    Finds the enclosing Git repository root for start_dir, or None outside Git repos.
+    Determines whether an Antigravity hook payload belongs to a subagent session.
+
+    Inspects the first non-empty JSONL step of payload["transcriptPath"]: user-initiated main
+    sessions begin with source="USER_EXPLICIT" and type="USER_INPUT", whereas subagents begin
+    with system/agent steps. Fails open (returns False) when transcriptPath is absent, unreadable,
+    oversized, or malformed.
+
+    :param payload: Parsed stdin hook payload
+    :returns: True when the payload is confirmed to be a subagent session, False otherwise
+    """
+
+    raw_transcript = payload.get("transcriptPath")
+    if not isinstance(raw_transcript, str) or not raw_transcript.strip():
+        return False
+
+    try:
+        transcript_path = Path(raw_transcript.strip())
+        if not transcript_path.is_file():
+            return False
+
+        with transcript_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+            while True:
+                raw_line = handle.readline(MAX_STDIN_BYTES + 1)
+                if not raw_line:
+                    return False
+
+                if len(raw_line) > MAX_STDIN_BYTES:
+                    return False
+
+                stripped = raw_line.lstrip("\ufeff").strip()
+                if not stripped:
+                    continue
+
+                step = json.loads(stripped)
+                if not isinstance(step, dict):
+                    return False
+
+                is_main_session = (
+                    step.get("source") == "USER_EXPLICIT" and
+                    step.get("type") == "USER_INPUT"
+                )
+                return not is_main_session
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def find_project_boundary_root(start_dir: Path) -> Path | None:
+    """
+    Finds the enclosing VCS or project boundary root for start_dir, or None outside recognized repos.
+
+    Recognizes Git (.git), Subversion (.svn), Mercurial (.hg), Perforce (.p4config), and
+    Unreal Engine workspace roots (.ugs, .uedependencies) so nested subdirectories still locate
+    the repository archive without walking into unrelated parent or home directories.
+    Skips user-level ~/.p4config in the home directory to avoid treating $HOME as a repository root.
 
     :param start_dir: Starting directory path
-    :returns: Enclosing directory containing .git, or None
+    :returns: Enclosing directory containing a recognized boundary marker, or None
     """
+
+    try:
+        home_dir = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home_dir = None
 
     current = start_dir
     while True:
         try:
-            if (current / ".git").exists():
-                return current
+            resolved_current = current.resolve()
+            for marker in PROJECT_BOUNDARY_MARKERS:
+                if marker == ".p4config" and home_dir is not None and resolved_current == home_dir:
+                    continue
+
+                if (current / marker).exists():
+                    return current
         except OSError:
             return None
 
@@ -231,10 +307,10 @@ def find_archive_roots(
     """
     Collects all initialized archive directories across the open workspaces.
 
-    For a workspace inside a Git repository, walks upward up to the enclosing
-    .git root so nested subdirectories still find the repo archive. For non-Git
-    workspaces, checks only the workspace directory itself to avoid accidentally
-    picking up unrelated archives from parent or home directories.
+    For a workspace inside a recognized repository boundary (.git, .svn, .hg, .p4config, .ugs,
+    .uedependencies), walks upward up to that boundary root so nested subdirectories still find
+    the repo archive. Outside recognized boundaries, checks only the workspace directory itself
+    to avoid picking up unrelated archives from parent or home directories.
 
     :param workspace_roots: Ordered candidate workspace root paths
     :param root_name: Archive directory name (default .agent-archive)
@@ -247,12 +323,12 @@ def find_archive_roots(
     seen_archives: set[Path] = set()
 
     for ws_root in workspace_roots:
-        git_root = find_git_repo_root(ws_root)
+        boundary_root = find_project_boundary_root(ws_root)
         search_dirs: list[Path] = []
         current = ws_root
         while True:
             search_dirs.append(current)
-            if git_root is None or current == git_root:
+            if boundary_root is None or current == boundary_root:
                 break
 
             parent = current.parent
@@ -272,7 +348,13 @@ def find_archive_roots(
                 if candidate in seen_archives:
                     break
 
-                is_archive = (candidate / ta.TASKS_DIR_NAME).is_dir()
+                tasks_dir = candidate / ta.TASKS_DIR_NAME
+                if tasks_dir.is_symlink():
+                    continue
+
+                resolved_tasks = tasks_dir.resolve()
+                resolved_tasks.relative_to(candidate)
+                is_archive = tasks_dir.is_dir()
             except (OSError, RuntimeError, ValueError):
                 continue
 
@@ -304,9 +386,10 @@ def build_startup_context(
     """
 
     tasks_root = archive_root / ta.TASKS_DIR_NAME
-    if not tasks_root.is_dir():
+    if tasks_root.is_symlink() or not tasks_root.is_dir():
         return ""
 
+    resolved_tasks_root = tasks_root.resolve()
     effective_lang = ta.resolve_effective_lang(archive_root)
     loc = ta.get_locale_strings(archive_root, effective_lang)
     stale_days = ta.resolve_effective_stale_days(archive_root, None)
@@ -325,7 +408,17 @@ def build_startup_context(
         if not child.is_dir():
             continue
 
-        if not (child / ta.META_FILE_NAME).is_file():
+        try:
+            is_escaped = child.is_symlink() or child.resolve().parent != resolved_tasks_root
+        except (OSError, RuntimeError):
+            is_escaped = True
+
+        if is_escaped:
+            malformed_dirs.append(" ".join(child.name.splitlines()).strip())
+            continue
+
+        meta_path = child / ta.META_FILE_NAME
+        if meta_path.is_symlink() or not meta_path.is_file():
             malformed_dirs.append(" ".join(child.name.splitlines()).strip())
             continue
 
@@ -422,12 +515,83 @@ def build_startup_context(
     return "\n".join(lines)
 
 
-def format_hook_response(host_format: str, context: str) -> dict[str, Any]:
+def build_pre_compact_context(
+    archive_root: Path,
+    root_name: str,
+) -> str:
     """
-    Encodes the injected startup context into the host client's expected JSON schema.
+    Builds a compact PreCompact reminder listing open tasks in archive_root, or empty string when none exist.
+
+    :param archive_root: Located archive root directory
+    :param root_name: Display directory name (for example .agent-archive)
+    :returns: Localized PreCompact reminder text, or empty string when no active tasks exist
+    """
+
+    tasks_root = archive_root / ta.TASKS_DIR_NAME
+    if tasks_root.is_symlink() or not tasks_root.is_dir():
+        return ""
+
+    resolved_tasks_root = tasks_root.resolve()
+    effective_lang = ta.resolve_effective_lang(archive_root)
+    loc = ta.get_locale_strings(archive_root, effective_lang)
+
+    active_records: list[tuple[str, dict[str, Any]]] = []
+    for child in sorted(tasks_root.iterdir(), key=lambda p: p.name):
+        if not child.is_dir():
+            continue
+
+        try:
+            if child.is_symlink() or child.resolve().parent != resolved_tasks_root:
+                continue
+        except (OSError, RuntimeError):
+            continue
+
+        meta_path = child / ta.META_FILE_NAME
+        if meta_path.is_symlink() or not meta_path.is_file():
+            continue
+
+        try:
+            meta = ta.load_meta(child)
+        except Exception:
+            continue
+
+        status_key = str(meta.get("status", "in_progress"))
+        if status_key in ("in_progress", "draft", "blocked"):
+            active_records.append((child.name, meta))
+
+    if not active_records:
+        return ""
+
+    active_records.sort(
+        key=lambda item: (str(item[1].get("updated_at", "")), str(item[1].get("id", item[0]))),
+        reverse=True,
+    )
+    shown_ids = [
+        f"`{' '.join(dir_name.splitlines()).strip()}`"
+        for dir_name, _ in active_records[:MAX_PRE_COMPACT_TASKS]
+    ]
+    tasks_text = ", ".join(shown_ids)
+    if len(active_records) > MAX_PRE_COMPACT_TASKS:
+        tasks_text += f" (+{len(active_records) - MAX_PRE_COMPACT_TASKS})"
+
+    return loc["hook_pre_compact"].format(
+        active=len(active_records),
+        root_name=root_name,
+        tasks=tasks_text,
+    )
+
+
+def format_hook_response(
+    host_format: str,
+    context: str,
+    event: str = "session-start",
+) -> dict[str, Any]:
+    """
+    Encodes the injected hook context into the host client's expected JSON schema.
 
     :param host_format: Target protocol key (antigravity / claude-codex / cursor / copilot)
     :param context: Plain-text context to inject, or empty string for no-op
+    :param event: Lifecycle event name (session-start / pre-compact)
     :returns: JSON-serializable response dictionary
     """
 
@@ -455,7 +619,13 @@ def format_hook_response(host_format: str, context: str) -> dict[str, Any]:
             "additionalContext": context,
         }
 
-    # Claude Code, Codex, WorkBuddy, CodeBuddy, and Qoder share hookSpecificOutput
+    # PreCompact uses the universal top-level systemMessage field supported by both Claude Code and Codex
+    if event == "pre-compact":
+        return {
+            "systemMessage": context,
+        }
+
+    # Claude Code, Codex, WorkBuddy, CodeBuddy, and Qoder share hookSpecificOutput for SessionStart
     return {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
@@ -472,12 +642,18 @@ def main(argv: list[str] | None = None) -> int:
     :returns: Always 0 so hook errors never block session startup
     """
 
-    parser = argparse.ArgumentParser(description="SessionStart hook for task-archive.")
+    parser = argparse.ArgumentParser(description="Lifecycle hook for task-archive.")
     parser.add_argument(
         "--format",
         default="auto",
         choices=("auto", "antigravity", "claude-codex", "cursor", "copilot"),
         help="Output protocol format (default: auto-detect)",
+    )
+    parser.add_argument(
+        "--event",
+        default="session-start",
+        choices=("session-start", "pre-compact"),
+        help="Lifecycle hook event (default: session-start)",
     )
     parser.add_argument("--root-name", default=ta.DEFAULT_ARCHIVE_ROOT, help="Archive directory name")
     parser.add_argument("--workspace", default="", help="Optional workspace path override")
@@ -488,29 +664,38 @@ def main(argv: list[str] | None = None) -> int:
         safe_root_name = validate_hook_root_name(args.root_name)
         payload = read_stdin_payload()
         host_format = detect_host_format(payload, args.format)
-        workspace_roots = resolve_workspace_roots(payload, args.workspace)
-        matched_archives = find_archive_roots(workspace_roots, safe_root_name)
-        context_blocks: list[str] = []
-        for archive_root, display_label in matched_archives:
-            # Isolate per-workspace errors so one broken archive never silences healthy workspaces
-            try:
-                block = build_startup_context(
-                    archive_root=archive_root,
-                    root_name=display_label,
-                    today_iso=args.today,
-                )
-            except Exception:
-                continue
+        if host_format == "antigravity" and is_antigravity_subagent(payload):
+            response: dict[str, Any] = {}
+        else:
+            workspace_roots = resolve_workspace_roots(payload, args.workspace)
+            matched_archives = find_archive_roots(workspace_roots, safe_root_name)
+            context_blocks: list[str] = []
+            for archive_root, display_label in matched_archives:
+                # Isolate per-workspace errors so one broken archive never silences healthy workspaces
+                try:
+                    if args.event == "pre-compact":
+                        block = build_pre_compact_context(
+                            archive_root=archive_root,
+                            root_name=display_label,
+                        )
+                    else:
+                        block = build_startup_context(
+                            archive_root=archive_root,
+                            root_name=display_label,
+                            today_iso=args.today,
+                        )
+                except Exception:
+                    continue
 
-            if block:
-                context_blocks.append(block)
+                if block:
+                    context_blocks.append(block)
 
-        context = "\n\n".join(context_blocks)
-        if context:
-            # Append direct plugin paths once at the end across single- and multi-root workspaces
-            context = f"{context}\nSkill: `{SKILL_FILE.as_posix()}` | CLI: `{CLI_SCRIPT_FILE.as_posix()}`"
+            context = "\n\n".join(context_blocks)
+            if context and args.event != "pre-compact":
+                # Append direct plugin paths once at the end across single- and multi-root workspaces
+                context = f"{context}\nSkill: `{SKILL_FILE.as_posix()}` | CLI: `{CLI_SCRIPT_FILE.as_posix()}`"
 
-        response = format_hook_response(host_format, context)
+            response = format_hook_response(host_format, context, event=args.event)
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
         if hasattr(sys.stdout, "buffer"):
             sys.stdout.buffer.write(encoded)

@@ -1,6 +1,11 @@
-<img src="assets/logo.svg" alt="task-archive logo" width="72" height="72">
+<!-- markdownlint-disable-next-line MD041 -->
+<div align="center">
+
+<img src="assets/logo.svg" alt="task-archive logo" width="88" height="88">
 
 # task-archive
+
+Persistent task memory for AI agents — checkpoint plans, decisions, and evidence at every milestone, so any new session picks up right where you left off.
 
 English | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-TW.md) | [日本語](docs/README.ja.md) | [한국어](docs/README.ko.md) | [Español](docs/README.es.md) | [Français](docs/README.fr.md) | [Deutsch](docs/README.de.md) | [Português](docs/README.pt.md) | [Русский](docs/README.ru.md)
 
@@ -9,7 +14,7 @@ English | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-T
 [![Languages](https://img.shields.io/badge/languages-10-teal.svg)](#custom-language-labels-configjson)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Keep your AI coding tasks from getting lost when you drop a session and open a new one.
+</div>
 
 `task-archive` saves plans, revisions, session pointers, and test evidence into `.agent-archive/` at natural milestones. You can install it as a **standalone Agent Skill** or as a **full Plugin** (with automatic startup recall on Antigravity, Claude Code, Codex, WorkBuddy, and Cursor).
 
@@ -62,7 +67,7 @@ Or copy `skills/task-archive/` (`SKILL.md`, `scripts/`, and `locales/`) into you
 
 When installed as a plugin, every new session checks for `.agent-archive/` automatically:
 
-- **Archive found**: adds a short startup summary (up to 8 open tasks, completed/closed counts, and any malformed task-folder alerts), supporting nested Git subdirectories and multi-root workspaces.
+- **Archive found**: adds a short startup summary (up to 8 open tasks, completed/closed counts, and any malformed task-folder alerts), supporting nested Git/SVN/Hg/Perforce/UE subdirectories and multi-root workspaces.
 - **No archive found**: exits silently with `{}` and zero token cost.
 
 Where to place or register the full repository:
@@ -138,14 +143,16 @@ Then try this in a new session:
 | :--- | :--- |
 | `init` | Create `tasks/YYYYMMDD_<slug>/`, write localized starter files, optionally register an initial session, and refresh `INDEX.md` |
 | `search` | Search tasks by keyword, `--module`, `--status`, or `--ref` (also scans `tasks/<id>/legacy/*.md` archived notes unless `--no-legacy` is passed) |
-| `checkpoint` | Update status, changelog, session summary, evidence files, `TASK.md` header, and `INDEX.md` in one call |
+| `checkpoint` | Update status, changelog (`--note` or `--change-title`/`--change-summary`), auto-detected session summary, evidence files, `TASK.md` header, and `INDEX.md` in one call |
 | `setup-rules` | Add, update, or cleanly remove the managed 2-line recall rule in `AGENTS.md`, `CLAUDE.md`, `.mdc`, or hidden client rule folders (`.claude/`, `.github/`, `.codex/`, `.agents/`) |
 | `log-session` | Add or update a session row; pass `--supersede-active` when taking over an interrupted task |
 | `log-change` | Append an iteration/review note to `CHANGELOG.md`, merge refs, and sync the `TASK.md` header |
 | `collect` | Copy reports, logs, or screenshots into `evidence/` and print relative Markdown links |
 | `set-status` | Update status and summary, sync `TASK.md` header, optionally close active sessions, and check links and Markdown formatting |
-| `doctor` | Audit the entire archive for invalid `config.json`, bad metadata, link risks, Markdown formatting issues, stalled tasks, and unclosed sessions (`--strict` exits 1 on findings) |
-| `index` | Rebuild `<root>/INDEX.md` with stale-day markers (pass `--save-config` to save `--lang` / `--stale-days` to `config.json`) |
+| `doctor` | Audit the archive for invalid `config.json`, bad metadata, link risks, Markdown formatting, orphaned/oversized evidence, stalled tasks, and unclosed sessions (`--fix` with optional `--dry-run` repairs missing H1 and unclosed sessions; `--strict` exits 1 on findings) |
+| `index` | Rebuild `<root>/INDEX.md` with stale-day markers (pass `--save-config` to save `--lang` / `--stale-days` / `--fold-after` to `config.json`) |
+| `list` | List tasks with `--active`, `--status`, `--module`, `--parent`, `--limit`, and `--json` filters |
+| `stats` | Summarize task counts, stale/malformed counts, sessions, modules, and disk usage (`evidence/` & `legacy/`) |
 
 ## Custom Language Labels (`config.json`)
 

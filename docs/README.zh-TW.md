@@ -1,6 +1,11 @@
-<img src="../assets/logo.svg" alt="task-archive logo" width="72" height="72">
+<!-- markdownlint-disable-next-line MD041 -->
+<div align="center">
+
+<img src="../assets/logo.svg" alt="task-archive logo" width="88" height="88">
 
 # task-archive
+
+為 AI Agent 裝上跨工作階段任務記憶——在每個關鍵節點沉澱方案、決策與證據，隨時關閉對話，另開新工作階段也能自動接上進度。
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | 繁體中文 | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -9,13 +14,13 @@
 [![Languages](https://img.shields.io/badge/languages-10-teal.svg)](../README.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](../LICENSE)
 
-為 AI 程式開發工作階段打造的任務封存工具：在每個關鍵節點順手存下來，隨時中斷、另開新工作階段也能直接接上。
+</div>
 
 支援兩種安裝方式：**只裝 Skill**（適用所有支援 `SKILL.md` 的工具），或**安裝完整插件**（在 Antigravity、Claude Code、Codex、WorkBuddy 與 Cursor 中，開啟新工作階段會自動提醒未完成任務）。
 
 ## 解決什麼問題？
 
-平常和 AI 寫程式時，很少會正式收尾說「好了，請幫我總結一下」。聊偏了或上下文太長，往往直接關掉視窗另開新對話，先前敲定的方案、踩過的坑和暫存資料夾裡的測試報告就跟著不見了。
+平常和 AI 協作處理複雜任務時，很少會正式收尾說「好了，請幫我總結一下」。聊偏了或上下文太長，往往直接關掉視窗另開新對話，先前敲定的方案、踩過的坑和暫存資料夾裡的測試報告就跟著不見了。
 
 `task-archive` 主要解決三件事：
 
@@ -62,7 +67,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 安裝插件後，每次開啟新工作階段都會自動檢查目前工作區是否存在 `.agent-archive/`：
 
-- **有封存目錄**：自動將未結束任務（最多 8 筆）、完成進度統計與異常目錄提醒帶入新工作階段，支援在 Git 子目錄向上查找與多工作區彙整。
+- **有封存目錄**：自動將未結束任務（最多 8 筆）、完成進度統計與異常目錄提醒帶入新工作階段，支援在 Git/SVN/Hg/Perforce/UE 子目錄向上查找與多工作區彙整。
 - **沒有封存目錄**：靜默輸出 `{}` 結束，不消耗 Token，也不干擾其他專案。
 
 各用戶端安裝方式：
@@ -138,14 +143,16 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | :--- | :--- |
 | `init` | 建立 `tasks/YYYYMMDD_<slug>/`、產生初始文件、視需要登記首個工作階段並更新 `INDEX.md` |
 | `search` | 依關鍵字、`--module`、`--status` 或 `--ref` 搜尋任務（預設一併搜尋 `tasks/<id>/legacy/*.md` 中的歷史舊文件，加 `--no-legacy` 可略過） |
-| `checkpoint` | 一條指令完成狀態更新、修訂紀錄、工作階段摘要、證據收集、標頭同步與索引重建 |
+| `checkpoint` | 一條指令完成狀態更新、修訂紀錄（支援 `--note` 快捷紀錄）、自動偵測並刷新工作階段摘要、證據收集、標頭同步與索引重建 |
 | `setup-rules` | 在 `AGENTS.md` / `CLAUDE.md` / `.mdc` 或 `.claude/`、`.github/` 等隱藏規則目錄寫入、更新或一鍵移除帶起止標記的 2 行提醒規則 |
 | `log-session` | 登記或更新工作階段紀錄；新工作階段接手時加上 `--supersede-active` 將舊工作階段標為已接手 |
 | `log-change` | 在 `CHANGELOG.md` 新增修訂或審查紀錄、合併單號並同步 `TASK.md` 標頭 |
 | `collect` | 將報告、日誌或截圖複製到 `evidence/` 並列印相對路徑 Markdown 連結 |
 | `set-status` | 更新狀態與摘要、同步 `TASK.md` 標頭、視需要關閉進行中工作階段並檢查連結與 Markdown 格式 |
-| `doctor` | 掃描整個封存庫，回報 `config.json` / 中繼資料異常、失效連結、Markdown 格式問題、停滯任務與未關閉工作階段（`--strict` 有異常時退出 1） |
-| `index` | 重建 `<root>/INDEX.md` 並標記停滯天數（加 `--save-config` 可將 `--lang` 與 `--stale-days` 寫入 `config.json`） |
+| `doctor` | 掃描整個封存庫，回報 `config.json` / 中繼資料異常、失效連結、Markdown 格式問題、未引用或過大的證據檔案、停滯任務與未關閉工作階段（支援 `--fix` / `--dry-run` 自動修復；`--strict` 有異常時退出 1） |
+| `index` | 重建 `<root>/INDEX.md` 並標記停滯天數（加 `--save-config` 可將 `--lang`、`--stale-days` 與 `--fold-after` 寫入 `config.json`） |
+| `list` | 依 `--active`、`--status`、`--module`、`--parent`、`--limit` 篩選檢視任務，支援 `--json` 輸出 |
+| `stats` | 彙總各狀態與停滯任務數、工作階段數、模組分布與磁碟佔用（含 `evidence/` 與 `legacy/`），支援 `--json` |
 
 ## 自訂語言文案（`config.json`）
 

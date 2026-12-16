@@ -1,6 +1,11 @@
-<img src="../assets/logo.svg" alt="task-archive logo" width="72" height="72">
+<!-- markdownlint-disable-next-line MD041 -->
+<div align="center">
+
+<img src="../assets/logo.svg" alt="task-archive logo" width="88" height="88">
 
 # task-archive
+
+AI 에이전트를 위한 세션 간 작업 메모리 — 주요 마일스톤마다 계획, 의사결정, 증적을 저장해 언제 닫고 새 채팅을 열어도 바로 이어갈 수 있습니다.
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | 한국어 | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [Русский](README.ru.md)
 
@@ -9,13 +14,13 @@
 [![Languages](https://img.shields.io/badge/languages-10-teal.svg)](../README.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](../LICENSE)
 
-AI 코딩 세션을 중간에 닫고 새 채팅을 열어도 이전 작업 맥락을 잃지 않게 해주는 작업 아카이브 도구입니다.
+</div>
 
 `task-archive`는 계획, 변경 이력, 세션 포인터, 테스트 증적을 마일스톤마다 `.agent-archive/`에 저장합니다. **단독 Agent Skill**로 설치하거나 **전체 Plugin**(Antigravity, Claude Code, Codex, WorkBuddy, Cursor에서 세션 시작 시 자동 알림 지원)으로 설치할 수 있습니다.
 
 ## 왜 필요한가요?
 
-실제 AI 코딩 세션은 "마무리 요약해 줘"로 깔끔하게 끝나는 경우가 드뭅니다. 컨텍스트가 길어지거나 우선순위가 바뀌면 탭을 닫고 새 대화를 시작하게 되고, 그사이 정리한 계획, 이미 배제한 시도, 임시 폴더의 테스트 리포트가 함께 사라집니다.
+실제 AI 세션은 "마무리 요약해 줘"로 깔끔하게 끝나는 경우가 드뭅니다. 컨텍스트가 길어지거나 우선순위가 바뀌면 탭을 닫고 새 대화를 시작하게 되고, 그사이 정리한 계획, 이미 배제한 시도, 임시 폴더의 테스트 리포트가 함께 사라집니다.
 
 `task-archive`는 세 가지 일상적인 불편을 해결합니다.
 
@@ -62,7 +67,7 @@ npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 
 플러그인을 설치하면 매 새 세션 시작 시 `.agent-archive/` 존재 여부를 자동으로 확인합니다.
 
-- **아카이브 있음**: 간결한 요약(미완료 작업 최대 8건 + 완료/종료 건수 + 손상된 작업 폴더 경고)을 시작 컨텍스트에 주입하며, Git 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다.
+- **아카이브 있음**: 간결한 요약(미완료 작업 최대 8건 + 완료/종료 건수 + 손상된 작업 폴더 경고)을 시작 컨텍스트에 주입하며, Git/SVN/Hg/Perforce/UE 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다.
 - **아카이브 없음**: `{}`만 반환하고 조용히 종료하여 토큰을 소비하지 않습니다.
 
 클라이언트별 설정:
@@ -138,14 +143,16 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 | :--- | :--- |
 | `init` | `tasks/YYYYMMDD_<slug>/` 생성, 초기 문서 작성, 필요 시 첫 세션 등록, `INDEX.md` 갱신 |
 | `search` | 키워드, `--module`, `--status`, `--ref`로 작업 검색(`--no-legacy`를 주지 않으면 `tasks/<id>/legacy/*.md` 마이그레이션 읽기 전용 문서 포함) |
-| `checkpoint` | 상태, 변경 이력, 세션 요약, 증적 파일, `TASK.md` 헤더, `INDEX.md`를 한 번에 업데이트 |
+| `checkpoint` | 상태, 변경 이력(`--note` 간편 기록 지원), 자동 감지된 세션 요약, 증적 파일, `TASK.md` 헤더, `INDEX.md`를 한 번에 업데이트 |
 | `setup-rules` | `AGENTS.md`, `CLAUDE.md`, `.mdc` 또는 숨김 규칙 폴더(`.claude/`, `.github/`, `.codex/`, `.agents/`)에 관리형 2줄 리콜 규칙 추가·갱신·삭제 |
 | `log-session` | 세션 행 추가 또는 업데이트(인수인계 시 `--supersede-active`로 이전 활성 세션 교체) |
 | `log-change` | `CHANGELOG.md`에 변경/리뷰 항목 추가, 참조 병합 및 `TASK.md` 헤더 동기화 |
 | `collect` | 리포트, 로그, 스크린샷을 `evidence/`로 복사하고 상대 Markdown 링크 출력 |
 | `set-status` | 상태와 요약 업데이트, `TASK.md` 헤더 동기화, 선택적 활성 세션 종료 및 링크·Markdown 서식 검사 |
-| `doctor` | 아카이브 전체를 감사하여 `config.json`/메타데이터 오류, 링크 위험, Markdown 서식 오류, 정체 작업, 미종료 세션 보고 (`--strict`는 오류 시 종료 코드 1) |
-| `index` | `<root>/INDEX.md` 재생성 및 정체 일수 표시 (`--save-config`로 `--lang` / `--stale-days`를 `config.json`에 저장) |
+| `doctor` | 아카이브 전체를 감사하여 `config.json`/메타데이터 오류, 링크 위험, Markdown 서식, 미참조/대용량 증적, 정체 작업, 미종료 세션 보고 (`--fix` / `--dry-run` 안전 복구, `--strict`는 오류 시 종료 코드 1) |
+| `index` | `<root>/INDEX.md` 재생성 및 정체 일수 표시 (`--save-config`로 `--lang` / `--stale-days` / `--fold-after`를 `config.json`에 저장) |
+| `list` | `--active`, `--status`, `--module`, `--parent`, `--limit` 필터로 작업 목록 조회 (`--json` 지원) |
+| `stats` | 작업 수, 정체/오류 수, 세션 수, 모듈 분포 및 디스크 사용량(`evidence/`, `legacy/`) 요약 (`--json` 지원) |
 
 ## 커스텀 언어 라벨 (`config.json`)
 

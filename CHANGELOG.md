@@ -2,6 +2,23 @@
 
 All notable changes to `task-archive` are documented in this file.
 
+## [1.3.0] - 2026-12-16
+
+### Added
+
+- **Automatic host session detection & agent normalization**: `init`, `checkpoint`, and `log-session` automatically read `ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_SESSION_ID`, or `CODEX_THREAD_ID` when `--session-id` / `--agent` are omitted, and normalize common agent platform casing (`Antigravity`, `ClaudeCode`, `Codex`, `Cursor`, etc.).
+- **Plugin-root forwarding script (`scripts/task_archive.py`)**: thin `runpy` wrapper forwarding to `skills/task-archive/scripts/task_archive.py` so both shorthand plugin paths and standalone skill paths work without duplicating code.
+- **Shorthand milestone notes & workspace-root fallback**: added `checkpoint --note` for one-flag `CHANGELOG.md` entries, non-blocking `HINT [changelog_skipped]` reminders when metadata changes without a changelog entry, `HINT [large_evidence]` notices for collected files over 2 MB, and automatic `<root>/.agent-archive/` resolution when existing-archive commands receive a workspace root by mistake.
+- **Expanded `doctor` auditing & `--fix`**: added `orphaned_evidence` detection, `oversized_evidence` detection (configurable via `max_evidence_mb` in `config.json` or `--max-evidence-mb`, default `5`, `0` disables), non-blocking `ADVISORIES` for `CL`/`Review`/`PR` references mentioned in `TASK.md` but absent from `meta.refs`, and `doctor --fix` (with `--dry-run` and opt-in `--prune-orphaned-evidence`) to restore missing H1 headings, close open sessions on finished tasks, and rebuild `INDEX.md`.
+- **Lifecycle hook upgrades**: `hooks/session_start.py` now filters out Antigravity subagent sessions via `transcriptPath` inspection, expands upward repository lookup beyond `.git` to `.svn`, `.hg`, `.p4config`, `.ugs`, and `.uedependencies`, and adds `--event pre-compact` wired into `hooks/claude-codex-hooks.json` (`PreCompact`) to show a checkpoint reminder before context compaction.
+- **Task lineage & archive browsing**: added optional `parent` and `related_tasks` metadata fields (`init` / `checkpoint` `--parent` & `--related`, relative links in `TASK.md` header, and `doctor` `broken_relation` validation), read-only `list` (`--active`, `--status`, `--module`, `--parent`, `--limit`, `--json`) and `stats` (task/session/module counts and `evidence/` / `legacy/` disk usage, with `--json`) subcommands, plus automatic monthly `<details>` folding for older completed tasks in `INDEX.md` (`index_fold_after` in `config.json` / `index --fold-after`, default `20`, `0` disables).
+
+### Changed
+
+- **Session summary sync on closure**: `checkpoint --summary` and `set-status --summary` with `--close-sessions` (and auto-detected host sessions in `checkpoint`) now refresh the matching or sole active session's summary in `SESSIONS.md` instead of leaving it frozen on the initial draft.
+- **Hardened `markdown_lint.py` & locale escaping fix**: synced the hardened `markdown_lint.py` from `markdown-lint` (fixing unmatched `-->` prose arrows, unknown `markdownlint-disable` rule names, and 4-space indented list false positives, plus recursive directory scanning) and fixed literal tab escaping in `warn_md_fence_language` across all 9 non-English locale catalogs.
+- **Multilingual catalogs, rules, docs & tests**: added 22 localized keys across all 10 built-in languages (`locales/*.json`), updated `SKILL.md`, `rules/AGENTS.md`, all 10 READMEs (including centered header layout and broader non-coding tagline), and plugin manifests to `1.3.0`, and expanded automated tests from 38 to 49 cases.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added

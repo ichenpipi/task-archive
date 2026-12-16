@@ -756,6 +756,215 @@ class SessionStartHookTestCase(unittest.TestCase):
         msg = mixed_out["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("20261120_active-feature", msg)
 
+    def test_v130_antigravity_subagent_filtering(self) -> None:
+        """
+        Verifies Antigravity SessionStart skips subagent transcripts while preserving main sessions and fail-open behavior.
+        """
+
+        self.seed_archive(lang="zh")
+
+        # 1. Subagent transcript (first step SYSTEM_SDK / SYSTEM_MESSAGE) returns empty JSON
+        sub_transcript = self.workspace / "subagent_transcript.jsonl"
+        sub_transcript.write_text(
+            json.dumps({"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "subagent"}) + "\n",
+            encoding="utf-8",
+        )
+        sub_out = self.run_hook(
+            {
+                "workspacePaths": [str(self.workspace)],
+                "transcriptPath": str(sub_transcript),
+            },
+            "--format",
+            "antigravity",
+            "--today",
+            "2026-12-04",
+        )
+        self.assertEqual(sub_out, {})
+
+        # 2. User-initiated main session transcript (USER_EXPLICIT / USER_INPUT) injects startup summary normally
+        main_transcript = self.workspace / "main_transcript.jsonl"
+        main_transcript.write_text(
+            json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hello"}) + "\n",
+            encoding="utf-8",
+        )
+        main_out = self.run_hook(
+            {
+                "workspacePaths": [str(self.workspace)],
+                "transcriptPath": str(main_transcript),
+            },
+            "--format",
+            "antigravity",
+            "--today",
+            "2026-12-04",
+        )
+        self.assertIn("injectSteps", main_out)
+        self.assertIn("20261120_active-feature", main_out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+        # 3. Missing, unreadable, 0-byte, malformed, or NUL-byte transcriptPath fails open; UTF-8 BOM subagent still skipped
+        fallback_out = self.run_hook(
+            {
+                "workspacePaths": [str(self.workspace)],
+                "transcriptPath": str(self.workspace / "nonexistent.jsonl"),
+            },
+            "--format",
+            "antigravity",
+            "--today",
+            "2026-12-04",
+        )
+        self.assertIn("injectSteps", fallback_out)
+
+        empty_transcript = self.workspace / "empty.jsonl"
+        empty_transcript.write_text("", encoding="utf-8")
+        self.assertIn(
+            "injectSteps",
+            self.run_hook(
+                {"workspacePaths": [str(self.workspace)], "transcriptPath": str(empty_transcript)},
+                "--format",
+                "antigravity",
+                "--today",
+                "2026-12-04",
+            ),
+        )
+
+        nul_out = self.run_hook(
+            {"workspacePaths": [str(self.workspace)], "transcriptPath": "bad\x00path.jsonl"},
+            "--format",
+            "antigravity",
+            "--today",
+            "2026-12-04",
+        )
+        self.assertIn("injectSteps", nul_out)
+
+        bom_sub = self.workspace / "bom_subagent.jsonl"
+        bom_sub.write_bytes(
+            b"\xef\xbb\xbf"
+            + (json.dumps({"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE"}) + "\n").encode("utf-8")
+        )
+        self.assertEqual(
+            self.run_hook(
+                {"workspacePaths": [str(self.workspace)], "transcriptPath": str(bom_sub)},
+                "--format",
+                "antigravity",
+                "--today",
+                "2026-12-04",
+            ),
+            {},
+        )
+
+    def test_v130_non_git_repository_boundary_upward_lookup(self) -> None:
+        """
+        Verifies upward archive discovery works inside Perforce/SVN/UE workspace boundaries
+        while plain non-repository directories still refuse to walk upward.
+        """
+
+        for marker_name in (".p4config", ".svn", ".hg", ".ugs", ".uedependencies"):
+            repo_root = self.workspace / f"repo_{marker_name.lstrip('.')}"
+            nested_dir = repo_root / "src" / "ui"
+            nested_dir.mkdir(parents=True)
+            marker_path = repo_root / marker_name
+            if marker_name in (".svn", ".hg", ".ugs"):
+                marker_path.mkdir()
+            else:
+                marker_path.write_text("P4PORT=ssl:example:1666\n", encoding="utf-8")
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(CLI_SCRIPT),
+                    "init",
+                    "--root",
+                    str(repo_root / ".agent-archive"),
+                    "--slug",
+                    "p4-task",
+                    "--title",
+                    "Perforce subdir task",
+                    "--status",
+                    "in_progress",
+                    "--date",
+                    "2026-12-16",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            out = self.run_hook({"cwd": str(nested_dir)}, "--today", "2026-12-16")
+            self.assertIn("hookSpecificOutput", out, f"Failed upward lookup for marker {marker_name}")
+            ctx = out["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("20261216_p4-task", ctx)
+
+    def test_v130_pre_compact_hook_event_and_manifest_command(self) -> None:
+        """
+        Verifies --event pre-compact emits reminders only when open tasks exist and runs via claude-codex-hooks.json.
+        """
+
+        self.seed_archive(lang="zh")
+
+        # 1. With an open task, --event pre-compact emits top-level systemMessage (valid on both Claude Code and Codex)
+        pc_out = self.run_hook(
+            {"cwd": str(self.workspace)},
+            "--format",
+            "claude-codex",
+            "--event",
+            "pre-compact",
+        )
+        self.assertEqual(set(pc_out.keys()), {"systemMessage"})
+        pc_ctx = pc_out["systemMessage"]
+        self.assertIn("20261120_active-feature", pc_ctx)
+        self.assertIn("checkpoint", pc_ctx)
+        self.assertNotIn("Skill:", pc_ctx)
+
+        # 2. Execute the exact PreCompact command bundled in hooks/claude-codex-hooks.json
+        manifest = json.loads((PLUGIN_ROOT / "hooks" / "claude-codex-hooks.json").read_text(encoding="utf-8"))
+        self.assertIn("PreCompact", manifest["hooks"])
+        pre_compact_cmd = manifest["hooks"]["PreCompact"][0]["hooks"][0]["command"]
+        env = os.environ.copy()
+        env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
+        proc = subprocess.run(
+            pre_compact_cmd,
+            input=json.dumps({"cwd": str(self.workspace)}),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            shell=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, f"PreCompact manifest command failed: {proc.stderr}")
+        parsed = json.loads(proc.stdout)
+        self.assertEqual(set(parsed.keys()), {"systemMessage"})
+        self.assertIn("20261120_active-feature", parsed["systemMessage"])
+
+        # 3. Once the open task is closed, PreCompact stays silent ({})
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(CLI_SCRIPT),
+                "set-status",
+                "--root",
+                str(self.workspace / ".agent-archive"),
+                "--task",
+                "20261120_active-feature",
+                "--status",
+                "done",
+                "--close-sessions",
+                "--date",
+                "2026-12-16",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        quiet_out = self.run_hook(
+            {"cwd": str(self.workspace)},
+            "--format",
+            "claude-codex",
+            "--event",
+            "pre-compact",
+        )
+        self.assertEqual(quiet_out, {})
+
 
 if __name__ == "__main__":
     unittest.main()
