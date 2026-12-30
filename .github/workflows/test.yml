@@ -3,23 +3,56 @@ name: Tests
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  unittest:
+  unittest-linux:
+    name: unittest (ubuntu-latest, 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python -B -m unittest discover -s tests -v
+
+  unittest-matrix:
+    # Run the cross-platform matrix automatically on public repositories (free standard runners),
+    # release tags, or manual workflow_dispatch runs; private branch pushes and pull requests stay on Linux only.
+    if: >-
+      github.event.repository.visibility == 'public' ||
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/')
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.12"]
         include:
+          - os: ubuntu-latest
+            python-version: "3.10"
           - os: ubuntu-22.04
             python-version: "3.8"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.10"
           - os: windows-latest
             python-version: "3.8"
           - os: macos-latest

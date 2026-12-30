@@ -800,8 +800,8 @@ class SessionStartHookTestCase(unittest.TestCase):
         self.assertIn("injectSteps", main_out)
         self.assertIn("20261120_active-feature", main_out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-        # 3. Missing, unreadable, 0-byte, malformed, or NUL-byte transcriptPath fails open; UTF-8 BOM subagent still skipped
-        fallback_out = self.run_hook(
+        # 3. Missing or 0-byte Antigravity transcriptPath skips injection (subagent SessionStart runs before step 0)
+        missing_out = self.run_hook(
             {
                 "workspacePaths": [str(self.workspace)],
                 "transcriptPath": str(self.workspace / "nonexistent.jsonl"),
@@ -811,14 +811,28 @@ class SessionStartHookTestCase(unittest.TestCase):
             "--today",
             "2026-12-04",
         )
-        self.assertIn("injectSteps", fallback_out)
+        self.assertEqual(missing_out, {})
 
         empty_transcript = self.workspace / "empty.jsonl"
         empty_transcript.write_text("", encoding="utf-8")
+        self.assertEqual(
+            self.run_hook(
+                {"workspacePaths": [str(self.workspace)], "transcriptPath": str(empty_transcript)},
+                "--format",
+                "antigravity",
+                "--today",
+                "2026-12-04",
+            ),
+            {},
+        )
+
+        # 4. Malformed JSON, NUL-byte path, or omitted transcriptPath still fails open; UTF-8 BOM subagent still skipped
+        malformed_transcript = self.workspace / "malformed.jsonl"
+        malformed_transcript.write_text("{not-json\n", encoding="utf-8")
         self.assertIn(
             "injectSteps",
             self.run_hook(
-                {"workspacePaths": [str(self.workspace)], "transcriptPath": str(empty_transcript)},
+                {"workspacePaths": [str(self.workspace)], "transcriptPath": str(malformed_transcript)},
                 "--format",
                 "antigravity",
                 "--today",
@@ -964,6 +978,129 @@ class SessionStartHookTestCase(unittest.TestCase):
             "pre-compact",
         )
         self.assertEqual(quiet_out, {})
+
+    def test_v140_startup_goals_todo_counts_and_pre_compact_exclusion(self) -> None:
+        """
+        Verifies SessionStart surfaces up to 3 active goals with subtask progress, reports todo
+        counts without expanding unstarted tasks, and PreCompact skips todo-only archives.
+        """
+
+        archive_root = self.workspace / ".agent-archive"
+
+        # 1. Create 4 active goals to test MAX_GOAL_ITEMS=3 truncation and subtask progress rollup
+        for idx in range(1, 5):
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(CLI_SCRIPT),
+                    "init",
+                    "--root",
+                    str(archive_root),
+                    "--lang",
+                    "en",
+                    "--slug",
+                    f"goal-{idx}",
+                    "--title",
+                    f"Goal {idx}",
+                    "--type",
+                    "goal",
+                    "--status",
+                    "in_progress",
+                    "--module",
+                    "Core",
+                    "--summary",
+                    f"Long-running goal {idx}",
+                    "--date",
+                    f"2026-12-0{idx}",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+        # Attach 1 done + 1 todo subtask to goal-4 and 1 active execution task + 1 old todo task
+        for slug, status, parent_id, date_str in (
+            ("g4-done", "done", "20261204_goal-4", "2026-12-04"),
+            ("g4-todo", "todo", "20261204_goal-4", "2026-11-01"),
+            ("active-work", "in_progress", "", "2026-12-04"),
+            ("backlog-only", "todo", "", "2026-11-01"),
+        ):
+            cmd = [
+                sys.executable,
+                "-B",
+                str(CLI_SCRIPT),
+                "init",
+                "--root",
+                str(archive_root),
+                "--slug",
+                slug,
+                "--title",
+                slug,
+                "--status",
+                status,
+                "--date",
+                date_str,
+            ]
+            if parent_id:
+                cmd.extend(["--parent", parent_id])
+
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+        out = self.run_hook({"cwd": str(self.workspace)}, "--today", "2026-12-25")
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("4 active goal(s), 1 active/draft/blocked, 2 todo, 1 done, 0 abandoned/archived", ctx)
+        self.assertIn("Active goals:", ctx)
+        self.assertIn("20261204_goal-4", ctx)
+        self.assertIn("1/2 done (0 active, 1 todo)", ctx)
+        self.assertIn("(1 more goal(s) in `.agent-archive/INDEX.md`)", ctx)
+        self.assertNotIn("20261201_goal-1", ctx)
+        self.assertIn("20261204_active-work", ctx)
+        # Todo tasks are never expanded into the active list
+        self.assertNotIn("20261101_g4-todo", ctx)
+        self.assertNotIn("20261101_backlog-only", ctx)
+
+        # 2. A workspace containing only todo tasks reports counts on SessionStart and stays quiet on PreCompact
+        todo_ws = self.workspace / "todo_only_repo"
+        todo_ws.mkdir()
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(CLI_SCRIPT),
+                "init",
+                "--root",
+                str(todo_ws / ".agent-archive"),
+                "--lang",
+                "zh",
+                "--slug",
+                "future-idea",
+                "--title",
+                "后续待办",
+                "--status",
+                "todo",
+                "--date",
+                "2026-11-01",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        todo_start = self.run_hook({"cwd": str(todo_ws)}, "--today", "2026-12-25")
+        todo_ctx = todo_start["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("活跃目标：0，进行中/待确认/阻塞：0，待办：1", todo_ctx)
+        self.assertNotIn("当前活跃目标：", todo_ctx)
+        self.assertNotIn("当前未结束任务：", todo_ctx)
+        self.assertNotIn("20261101_future-idea", todo_ctx)
+
+        todo_pc = self.run_hook(
+            {"cwd": str(todo_ws)},
+            "--format",
+            "claude-codex",
+            "--event",
+            "pre-compact",
+        )
+        self.assertEqual(todo_pc, {})
 
 
 if __name__ == "__main__":

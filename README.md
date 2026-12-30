@@ -45,7 +45,9 @@ Built-in client features each cover a different layer:
 Here is the exact startup summary the Plugin adds when `.agent-archive/` exists:
 
 ```text
-[task-archive] Archive detected at `.agent-archive/` (2 active/draft/blocked, 3 done, 0 abandoned/archived).
+[task-archive] Archive detected at `.agent-archive/` (1 active goal(s), 2 active/draft/blocked, 1 todo, 3 done, 0 abandoned/archived).
+Active goals:
+- `20261201_auth-v2` [In Progress] (1/3 done (1 active, 1 todo); Auth; updated 2026-12-03): Complete authentication v2 migration
 Open tasks (active/draft/blocked):
 - `20261201_auth-refresh` [In Progress] (Auth; PR#42; updated 2026-12-03): Refresh flow implemented; integration tests pending
 - `20261120_cache-eviction` [Draft (stale 14d)] (Storage; updated 2026-11-20): Investigate LRU memory spike under burst load
@@ -65,12 +67,13 @@ Quick questions and one-line edits do not trigger archiving. It only activates f
 
 Because every archive is plain Markdown and JSON kept locally in your workspace (excluded from version control by default), you can plan in Antigravity today and finish in Claude Code, Codex, WorkBuddy, or Cursor tomorrow. Built-in templates, indexes, diagnostics, and hooks ship in 10 languages (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`), with custom overrides in `config.json`.
 
-### 3. Built-in health checks and safe fixes
+### 3. Built-in health checks across goals, todo items, and completed work
 
 Free-form AI notes quickly accumulate broken links, temp-folder paths, stale open tasks, and messy formatting. `checkpoint` runs lightweight checks on every milestone, and `doctor` audits the entire archive:
 
+- Separates **long-running goals (`--type goal`)**, **todo items (`--status todo`)**, active work, and completed archives: goals and todo items are exempt from stale warnings, `INDEX.md` rolls up subtask progress for active goals, `checkpoint --decision / --ruled-out / --finding` captures structured decisions, ruled-out attempts, and findings for cross-task `recall`, and marking a task `done` emits non-blocking hints if unchecked `- [ ]` items remain or the archive looks sparse.
 - Flags invalid `config.json` or `meta.json`, dead or backslash relative links, `%TEMP%` / `/tmp` and local absolute paths (skipping code fences), and Markdown formatting violations (configurable via `"markdown_lint": false`).
-- Spots orphaned or oversized files in `evidence/`, tasks untouched beyond the stale threshold (default 7 days), closed tasks that still have an active session, and references mentioned in `TASK.md` that are missing from `meta.refs`.
+- Spots orphaned or oversized files in `evidence/`, tasks untouched beyond the stale threshold (default 7 days), closed tasks that still have an active session, references mentioned in `TASK.md` that are missing from `meta.refs`, and open goals whose active-scope subtasks are all done.
 - Repairs common issues safely with `doctor --fix` (with `--dry-run` preview and opt-in `--prune-orphaned-evidence`), and keeps large archives tidy with `list`, `stats`, and automatic monthly `<details>` folding in `INDEX.md`.
 
 ## Installation
@@ -83,7 +86,7 @@ If you prefer not to configure files manually, paste this repository URL into yo
 
 Every new session checks the workspace for `.agent-archive/` automatically without modifying project files:
 
-- **Archive found**: Injects a short summary (up to 8 open tasks, completed/closed counts, and malformed-folder alerts), supporting nested Git/SVN/Hg/Perforce/UE subdirectories and multi-root workspaces. On Claude Code and Codex, a `PreCompact` hook also reminds the agent to checkpoint before context compaction.
+- **Archive found**: Injects a short summary (up to 3 active goals with subtask progress, up to 8 open tasks, todo/completed/closed counts, and malformed-folder alerts), supporting nested Git/SVN/Hg/Perforce/UE subdirectories and multi-root workspaces. On Claude Code and Codex, a `PreCompact` hook also reminds the agent to checkpoint before context compaction (skipping unstarted `todo` tasks).
 - **No archive found**: Exits silently with `{}` and zero token cost.
 
 Where to place or register the full repository:
@@ -118,7 +121,7 @@ Install with the [Agent Skills CLI](https://github.com/vercel-labs/skills#instal
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-Or copy `skills/task-archive/` (`SKILL.md`, `scripts/`, and `locales/`) into your client's skills folder:
+Or copy `skills/task-archive/` (`SKILL.md`, `references/`, `scripts/`, and `locales/`) into your client's skills folder:
 
 | Client | Project skill path | Global skill path |
 | :--- | :--- | :--- |
@@ -174,18 +177,19 @@ Each task folder keeps everything needed for a cold handoff together:
 
 | Command | What it does |
 | :--- | :--- |
-| `init` | Create `tasks/YYYYMMDD_<slug>/`, write localized starter files, optionally register an initial session, and refresh `INDEX.md` |
-| `search` | Search tasks by keyword, `--module`, `--status`, or `--ref` (also scans `tasks/<id>/legacy/*.md` archived notes unless `--no-legacy` is passed) |
-| `checkpoint` | Update status, changelog (`--note` or `--change-title`/`--change-summary`), auto-detected session summary, evidence files, `TASK.md` header, and `INDEX.md` in one call |
+| `init` | Create `tasks/YYYYMMDD_<slug>/` (with `--type task\|goal` and `--status todo\|draft\|...`), write localized starter files, optionally register an initial session, and refresh `INDEX.md` |
+| `search` | Search tasks by keyword, `--module`, `--status`, `--type`, or `--ref` (also scans `tasks/<id>/legacy/*.md` archived notes unless `--no-legacy` is passed) |
+| `recall` | Recall structured decisions, ruled-out attempts, and key findings across tasks by keyword, `--module`, `--kind decision\|ruled_out\|finding`, `--status`, or `--task` (supports `--limit` and `--json`) |
+| `checkpoint` | Update status/type (`--type`), capture structured records (`--decision` / `--ruled-out` / `--finding`), changelog (`--note` or `--change-title`/`--change-summary`), auto-detected session summary, evidence files, `TASK.md` header, completion hints (`unchecked_todos` / `sparse_archive`), and `INDEX.md` in one call |
 | `setup-rules` | Add, update, or cleanly remove the managed 2-line recall rule in `AGENTS.md`, `CLAUDE.md`, `.mdc`, or hidden client rule folders (`.claude/`, `.github/`, `.codex/`, `.agents/`) |
 | `log-session` | Add or update a session row; pass `--supersede-active` when taking over an interrupted task |
-| `log-change` | Append an iteration/review note to `CHANGELOG.md`, merge refs, and sync the `TASK.md` header |
+| `log-change` | Append an iteration/review note to `CHANGELOG.md`, merge refs, optionally mirror into `meta.json` via `--kind` for `recall`, and sync the `TASK.md` header |
 | `collect` | Copy reports, logs, or screenshots into `evidence/` and print relative Markdown links |
-| `set-status` | Update status and summary, sync `TASK.md` header, optionally close active sessions, and check links and Markdown formatting |
-| `doctor` | Audit the archive for invalid `config.json`, bad metadata, link risks, Markdown formatting, orphaned/oversized evidence, stalled tasks, and unclosed sessions (`--fix` with optional `--dry-run` repairs missing H1 and unclosed sessions; `--strict` exits 1 on findings) |
-| `index` | Rebuild `<root>/INDEX.md` with stale-day markers (pass `--save-config` to save `--lang` / `--stale-days` / `--fold-after` to `config.json`) |
-| `list` | List tasks with `--active`, `--status`, `--module`, `--parent`, `--limit`, and `--json` filters |
-| `stats` | Summarize task counts, stale/malformed counts, sessions, modules, and disk usage (`evidence/` & `legacy/`) |
+| `set-status` | Update status and summary, sync `TASK.md` header, optionally close active sessions, and check links, Markdown formatting, and `done` completion hints |
+| `doctor` | Audit the archive (pass repeatable `--task` to scope checks and fixes to specific task(s)) for invalid `config.json`, bad metadata, link risks, Markdown formatting, orphaned/oversized evidence, stalled tasks, unclosed sessions, unchecked `- [ ]` items on `done` tasks, and open goals ready to close (`--fix` with optional `--dry-run` repairs missing H1 and unclosed sessions; `--strict` exits 1 on findings) |
+| `index` | Rebuild `<root>/INDEX.md` grouped by active goals, active work, todo, completed, and closed items with stale-day markers (pass `--save-config` to save `--lang` / `--stale-days` / `--fold-after` to `config.json`) |
+| `list` | List tasks and goal progress with `--active`, `--status`, `--type`, `--module`, `--parent`, `--limit`, and `--json` filters |
+| `stats` | Summarize active goals, task status/stale/malformed counts, sessions, modules, and disk usage (`evidence/` & `legacy/`) |
 
 ## Custom Language Labels (`config.json`)
 

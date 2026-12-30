@@ -45,7 +45,9 @@ AI 에이전트와 복잡한 작업을 진행하다 보면 대화가 길어져 �
 `.agent-archive/`가 있는 프로젝트에서 새 세션을 열면 Plugin이 아래 요약을 자동으로 추가합니다:
 
 ```text
-[task-archive] 프로젝트 아카이브 `.agent-archive/` 감지됨 (진행 중/초안/차단됨: 2, 완료: 3, 중단됨/보관됨: 0).
+[task-archive] 프로젝트 아카이브 `.agent-archive/` 감지됨 (활성 목표: 1, 진행 중/초안/차단됨: 2, 할 일: 1, 완료: 3, 중단됨/보관됨: 0).
+현재 활성 목표:
+- `20261201_auth-v2` [진행 중] (1/3 완료 (진행 중 1, 할 일 1); Auth; 업데이트 2026-12-03): 인증 체계 v2 업그레이드 완료
 미완료 작업:
 - `20261201_auth-refresh` [진행 중] (Auth; PR#42; 업데이트 2026-12-03): 토큰 갱신 흐름 구현 완료, 통합 테스트 대기
 - `20261120_cache-eviction` [초안 (14일 정체)] (Storage; 업데이트 2026-11-20): 버스트 부하 시 LRU 메모리 급증 원인 분석
@@ -65,13 +67,14 @@ Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/t
 
 아카이브는 작업 공간 로컬의 순수 Markdown과 JSON(기본적으로 버전 관리 제외)이므로 오늘 Antigravity에서 세운 계획을 내일 Claude Code, Codex, WorkBuddy, Cursor에서 그대로 이어갈 수 있습니다. 템플릿·인덱스·진단·Hook은 10개 언어(`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`)를 기본 지원하며 `config.json`에서 사용자 정의할 수 있습니다.
 
-### 3. 내장 점검과 자동 복구로 아카이브 품질 유지
+### 3. 목표, 할 일, 완료 아카이브까지 아우르는 내장 점검과 자동 복구
 
 AI가 자유롭게 작성한 Markdown 노트는 금세 깨진 링크, 임시 경로, 방치된 상태, 흐트러진 서식이 쌓입니다. `checkpoint`는 저장할 때마다 가볍게 검증하고, `doctor`가 전체 아카이브를 점검합니다.
 
+- **장기 목표(`--type goal`)**, **할 일 작업(`--status todo`)**, 활성 진행 작업, 완료 아카이브를 명확히 구분합니다. 목표와 할 일은 정체 경고 대상에서 제외되며 `INDEX.md`가 활성 목표의 하위 작업 진행 현황을 자동 집계합니다. `checkpoint --decision / --ruled-out / --finding` 한 줄 명령으로 핵심 결정, 배제된 시도, 중간 결론을 기록하고 `recall`로 모듈별 기록을 작업 전반에서 조회할 수 있습니다. `done`으로 변경할 때 `TASK.md`에 체크되지 않은 `- [ ]` 항목이 남아 있거나 기록이 간략한 경우 작업을 막지 않고 알림을 표시합니다.
 - 손상된 `config.json` / `meta.json`, 깨진 링크나 역슬래시 상대 경로, `/tmp` / `%TEMP%` 및 로컬 절대 경로(코드 블록 제외), Markdown 서식 위반(`config.json`의 `"markdown_lint": false`로 비활성화 가능)을 탐지합니다.
-- `evidence/`의 미참조·대용량 파일, 기준일(기본 7일) 이상 멈춘 작업, 종료된 작업에 남은 활성 세션, `TASK.md` 본문에 언급됐지만 `meta.refs`에서 빠진 참조 번호를 찾아냅니다.
-- `doctor --fix` (`--dry-run` 미리보기 및 선택적 `--prune-orphaned-evidence` 지원)로 안전하게 복구하며, `list`, `stats`, `INDEX.md` 월별 `<details>` 접기 기능으로 장기 프로젝트도 깔끔하게 관리합니다.
+- `evidence/`의 미참조·대용량 파일, 기준일(기본 7일) 이상 멈춘 작업, 종료된 작업에 남은 활성 세션, `TASK.md` 본문에 언급됐지만 `meta.refs`에서 빠진 참조 번호, 그리고 유효한 하위 작업이 모두 완료되어 종료를 검토할 수 있는 활성 목표를 찾아냅니다.
+- `doctor --fix`로 누락된 제목과 남아 있는 활성 세션을 자동 복구할 수 있으며(`--dry-run` 미리보기 및 선택적 `--prune-orphaned-evidence`로 미참조 증적 정리 지원), `list`, `stats`, `INDEX.md` 월별 `<details>` 접기 기능으로 작업이 쌓여도 깔끔하게 관리합니다.
 
 ## 설치 방법
 
@@ -83,7 +86,7 @@ Python 3.8+만 있으면 되며 외부 패키지는 필요 없습니다. 두 설
 
 플러그인을 설치하면 매 새 세션 시작 시 `.agent-archive/` 존재 여부를 자동으로 확인합니다.
 
-- **아카이브 있음**: 간결한 요약(미완료 작업 최대 8건 + 완료/종료 건수 + 손상된 작업 폴더 경고)을 시작 컨텍스트에 주입하며, Git/SVN/Hg/Perforce/UE 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다.
+- **아카이브 있음**: 활성 목표(최대 3건, 하위 작업 진행 현황 포함), 미완료 작업(최대 8건), 할 일/완료/종료 건수, 손상된 디렉터리 경고를 시작 컨텍스트에 자동 주입하며, Git/SVN/Hg/Perforce/UE 하위 디렉터리 상위 탐색과 멀티 루트 워크스페이스를 지원합니다. Claude Code와 Codex에서는 `PreCompact` Hook도 연결되어 컨텍스트 압축 전에 저장을 알립니다(아직 시작하지 않은 `todo` 작업은 자동 제외).
 - **아카이브 없음**: `{}`만 반환하고 조용히 종료하여 토큰을 소비하지 않습니다.
 
 클라이언트별 설정:
@@ -118,7 +121,7 @@ Python 3.8+만 있으면 되며 외부 패키지는 필요 없습니다. 두 설
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-또는 `skills/task-archive/`(`SKILL.md`, `scripts/`, `locales/`)를 클라이언트의 스킬 폴더에 복사하세요.
+또는 `skills/task-archive/`(`SKILL.md`, `references/`, `scripts/`, `locales/`)를 클라이언트의 스킬 폴더에 복사하세요.
 
 | 클라이언트 | 프로젝트 스킬 경로 | 전역 스킬 경로 |
 | :--- | :--- | :--- |
@@ -174,18 +177,19 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 
 | 명령어 | 설명 |
 | :--- | :--- |
-| `init` | `tasks/YYYYMMDD_<slug>/` 생성, 초기 문서 작성, 필요 시 첫 세션 등록, `INDEX.md` 갱신 |
-| `search` | 키워드, `--module`, `--status`, `--ref`로 작업 검색(`--no-legacy`를 주지 않으면 `tasks/<id>/legacy/*.md` 마이그레이션 읽기 전용 문서 포함) |
-| `checkpoint` | 상태, 변경 이력(`--note` 간편 기록 지원), 자동 감지된 세션 요약, 증적 파일, `TASK.md` 헤더, `INDEX.md`를 한 번에 업데이트 |
+| `init` | `tasks/YYYYMMDD_<slug>/` 생성(`--type task\|goal` 및 `--status todo\|draft\|...` 지원), 초기 문서 작성, 필요 시 첫 세션 등록, `INDEX.md` 갱신 |
+| `search` | 키워드, `--module`, `--status`, `--type`, `--ref`로 작업 검색(`--no-legacy`를 주지 않으면 `tasks/<id>/legacy/*.md` 마이그레이션 읽기 전용 문서 포함) |
+| `recall` | 전체 작업을 대상으로 키워드, `--module`, `--kind decision\|ruled_out\|finding`, `--status` 또는 `--task`로 구조화된 결정, 배제된 시도, 핵심 결론을 조회 (`--limit` 및 `--json` 지원) |
+| `checkpoint` | 상태/유형(`--type`), 구조화된 결정/배제된 시도/핵심 결론(`--decision` / `--ruled-out` / `--finding`), 변경 이력(`--note` 지원), 자동 감지된 세션 요약, 증적 파일, `TASK.md` 헤더, `done` 시 미체크 항목/간략 기록 확인, `INDEX.md`를 한 번에 업데이트 |
 | `setup-rules` | `AGENTS.md`, `CLAUDE.md`, `.mdc` 또는 숨김 규칙 폴더(`.claude/`, `.github/`, `.codex/`, `.agents/`)에 관리형 2줄 리콜 규칙 추가·갱신·삭제 |
 | `log-session` | 세션 행 추가 또는 업데이트(인수인계 시 `--supersede-active`로 이전 활성 세션 교체) |
-| `log-change` | `CHANGELOG.md`에 변경/리뷰 항목 추가, 참조 병합 및 `TASK.md` 헤더 동기화 |
+| `log-change` | `CHANGELOG.md`에 변경/리뷰 항목 추가, 참조 병합, 필요 시 `--kind`로 `meta.json`에 동기화하여 `recall` 검색 대상으로 등록하고 `TASK.md` 헤더 동기화 |
 | `collect` | 리포트, 로그, 스크린샷을 `evidence/`로 복사하고 상대 Markdown 링크 출력 |
-| `set-status` | 상태와 요약 업데이트, `TASK.md` 헤더 동기화, 선택적 활성 세션 종료 및 링크·Markdown 서식 검사 |
-| `doctor` | 아카이브 전체를 감사하여 `config.json`/메타데이터 오류, 링크 위험, Markdown 서식, 미참조/대용량 증적, 정체 작업, 미종료 세션 보고 (`--fix` / `--dry-run` 안전 복구, `--strict`는 오류 시 종료 코드 1) |
-| `index` | `<root>/INDEX.md` 재생성 및 정체 일수 표시 (`--save-config`로 `--lang` / `--stale-days` / `--fold-after`를 `config.json`에 저장) |
-| `list` | `--active`, `--status`, `--module`, `--parent`, `--limit` 필터로 작업 목록 조회 (`--json` 지원) |
-| `stats` | 작업 수, 정체/오류 수, 세션 수, 모듈 분포 및 디스크 사용량(`evidence/`, `legacy/`) 요약 (`--json` 지원) |
+| `set-status` | 상태와 요약 업데이트, `TASK.md` 헤더 동기화, 선택적 활성 세션 종료, 링크 및 Markdown 서식 검사, `done` 시 미체크 항목과 간략 기록 알림 확인 |
+| `doctor` | 아카이브를 감사하여(`--task`를 반복 지정해 검사와 복구를 특정 작업으로 한정 가능) `config.json`/메타데이터 오류, 링크 위험, Markdown 서식, 미참조/대용량 증적, 정체 작업, 미종료 세션, 완료 작업의 미체크 항목 및 종료 가능한 목표 제안 보고 (`--fix` / `--dry-run` 안전 복구, `--strict`는 오류 시 종료 코드 1) |
+| `index` | `<root>/INDEX.md`를 활성 목표, 진행 중, 할 일, 완료, 중단/보관 그룹으로 재생성하고 정체 일수 표시 (`--save-config`로 `--lang` / `--stale-days` / `--fold-after`를 `config.json`에 저장) |
+| `list` | `--active`, `--status`, `--type`, `--module`, `--parent`, `--limit` 필터로 작업 및 목표 진행 현황 조회 (`--json` 지원) |
+| `stats` | 활성 목표, 각 상태·정체/오류 작업 수, 세션 수, 모듈 분포 및 디스크 사용량(`evidence/`, `legacy/`) 요약 (`--json` 지원) |
 
 ## 커스텀 언어 라벨 (`config.json`)
 

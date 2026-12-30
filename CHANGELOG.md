@@ -2,6 +2,26 @@
 
 All notable changes to `task-archive` are documented in this file.
 
+## [1.4.0] - 2026-12-30
+
+### Added
+
+- **First-class `todo` status and `goal` item type**: added `todo` to `TASK_STATUSES` for planned backlog tasks and optional `type` (`task` default, `goal` for long-running parent goals) in `meta.json` (`init`, `checkpoint`, `list`, and `search` now accept `--type task|goal`, avoiding conflict with `checkpoint --kind` evidence routing). Both `todo` tasks and `goal` items are automatically exempt from stale-day warnings across `INDEX.md`, `doctor`, `stats`, and hooks.
+- **Automatic goal progress rollup & dedicated `INDEX.md` sections**: `compute_goal_progress()` aggregates direct child task counts via `parent` links across `INDEX.md`, `list`, `doctor`, and `SessionStart`. `INDEX.md` now renders an `Active Goals` 6-column table when open goals exist, a dedicated `Todo` section, reconciled 5-bucket totals, and `[Goal]` status badges on completed/closed goals.
+- **Startup goal visibility & quiet `todo` counts**: `hooks/session_start.py` surfaces up to 3 active goals with subtask progress before open tasks, reports `todo` totals in the header without expanding unstarted items into the 8-item active list, and excludes `todo` tasks from `PreCompact` reminders.
+- **Completion checkbox hints & goal-closure advisories**: marking a task `done` via `checkpoint` or `set-status` scans `TASK.md` (skipping code fences and synced headers) and emits a non-blocking `HINT [unchecked_todos]` if `- [ ]` checkboxes remain, plus a non-blocking `HINT [sparse_archive]` if no milestone changes/records were logged or 3+ untouched template placeholders remain. `doctor` adds non-blocking `ADVISORIES` for `unchecked_todos` on `done` tasks and `goal_ready_to_close` on open goals whose active-scope subtasks are all done, plus validation for `meta.type`, `meta.records`, and `task_type` / `record_kind` / `index_goal_headers` locale overrides.
+- **Structured mid-task records & cross-task `recall`**: added repeatable `--decision`, `--ruled-out`, and `--finding` flags to `checkpoint` (plus optional `--kind decision|ruled_out|finding` on `log-change`) to persist deduplicated structured entries into `meta.json` (`records`) and `CHANGELOG.md` in one call, alongside a new read-only `recall` subcommand (`--module`, `--kind`, `--status`, `--task`, `--limit`, `--json`) to query historical decisions, ruled-out approaches, and key findings across tasks without adding startup hook overhead.
+- **Task-scoped `doctor --task` auditing and fixes**: added repeatable `--task <task-id>` to `doctor` to limit task checks, `--strict` enforcement, and `--fix` / `--dry-run` / `--prune-orphaned-evidence` repairs to specific task folder(s) while keeping `config.json` auditing intact, failing loudly on missing or invalid task IDs, and inspecting sibling subtask metadata for accurate `goal_ready_to_close` advisories on targeted open goals.
+
+### Changed
+
+- **Split CLI reference from `SKILL.md`**: moved detailed CLI flags, single-step commands, `doctor` / `index` / `setup-rules` options, and `config.json` schema out of `skills/task-archive/SKILL.md` into `skills/task-archive/references/cli-reference.md`, trimming entry footprint while keeping core workflow and milestone rules intact.
+- **Tightened skill description & multilingual catalogs, CLI outputs, docs & tests**: trimmed redundant bilingual phrasing in `skills/task-archive/SKILL.md` frontmatter description while keeping core triggers and exclusions, updated `LOCALES["en"]` and all 9 external `locales/*.json` packs with the new goal/todo/progress/record/recall/advisory keys (preserving all existing template placeholders for custom `config.json` overrides), extended `list --json` (`type` and `progress`) and `stats --json` (`goals` and `todo`), synchronized `SKILL.md`, all 10 READMEs, and all 5 plugin manifests to `1.4.0`, and added regression tests for CLI and hooks.
+
+### Fixed
+
+- **Antigravity subagent startup filtering**: `hooks/session_start.py` now treats missing or 0-byte `transcriptPath` files as Antigravity subagent sessions (while preserving NUL-byte fail-open handling) so subagents do not receive main-session archive prompts.
+
 ## [1.3.0] - 2026-12-16
 
 ### Added

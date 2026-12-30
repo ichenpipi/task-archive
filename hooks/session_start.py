@@ -19,6 +19,9 @@ import sys
 from typing import Any
 
 
+# Maximum number of active goals listed in the injected startup summary
+MAX_GOAL_ITEMS = 3
+
 # Maximum number of active/pending tasks listed in the injected startup summary
 MAX_ACTIVE_ITEMS = 8
 
@@ -218,29 +221,40 @@ def is_antigravity_subagent(payload: dict[str, Any]) -> bool:
     """
     Determines whether an Antigravity hook payload belongs to a subagent session.
 
-    Inspects the first non-empty JSONL step of payload["transcriptPath"]: user-initiated main
-    sessions begin with source="USER_EXPLICIT" and type="USER_INPUT", whereas subagents begin
-    with system/agent steps. Fails open (returns False) when transcriptPath is absent, unreadable,
-    oversized, or malformed.
+    In Antigravity, user-initiated main sessions flush step 0 (source="USER_EXPLICIT",
+    type="USER_INPUT") to payload["transcriptPath"] before SessionStart hooks run, whereas
+    subagent sessions invoke SessionStart before any user step exists (the transcript file is
+    missing, 0-byte, or starts with a non-USER_INPUT system/agent step). Fails open (returns
+    False) when transcriptPath is absent, unreadable, oversized, or malformed.
 
     :param payload: Parsed stdin hook payload
-    :returns: True when the payload is confirmed to be a subagent session, False otherwise
+    :returns: True when the payload represents an Antigravity subagent session, False otherwise
     """
 
     raw_transcript = payload.get("transcriptPath")
-    if not isinstance(raw_transcript, str) or not raw_transcript.strip():
+    if not isinstance(raw_transcript, str) or not raw_transcript.strip() or "\x00" in raw_transcript:
         return False
 
     try:
         transcript_path = Path(raw_transcript.strip())
+        try:
+            transcript_stat = transcript_path.stat()
+        except FileNotFoundError:
+            # Antigravity subagents fire SessionStart before transcript.jsonl is created
+            return True
+
         if not transcript_path.is_file():
             return False
+
+        if transcript_stat.st_size == 0:
+            return True
 
         with transcript_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
             while True:
                 raw_line = handle.readline(MAX_STDIN_BYTES + 1)
                 if not raw_line:
-                    return False
+                    # 0-byte transcript before step 0 indicates a subagent SessionStart
+                    return True
 
                 if len(raw_line) > MAX_STDIN_BYTES:
                     return False
@@ -399,8 +413,11 @@ def build_startup_context(
     except ValueError:
         today_date = date.today()
 
+    all_records: list[tuple[str, dict[str, Any]]] = []
+    goal_records: list[tuple[str, dict[str, Any]]] = []
     active_records: list[tuple[str, dict[str, Any]]] = []
     malformed_dirs: list[str] = []
+    todo_count = 0
     done_count = 0
     closed_count = 0
 
@@ -428,21 +445,28 @@ def build_startup_context(
             malformed_dirs.append(" ".join(child.name.splitlines()).strip())
             continue
 
-        status_key = str(meta.get("status", "in_progress"))
-        if status_key in ("in_progress", "draft", "blocked"):
+        all_records.append((child.name, meta))
+        bucket_key = ta.classify_archive_bucket(meta)
+        if bucket_key == "goal":
+            goal_records.append((child.name, meta))
+        elif bucket_key == "active":
             active_records.append((child.name, meta))
-        elif status_key == "done":
+        elif bucket_key == "todo":
+            todo_count += 1
+        elif bucket_key == "done":
             done_count += 1
         else:
             closed_count += 1
 
-    total_count = len(active_records) + done_count + closed_count
+    total_count = len(goal_records) + len(active_records) + todo_count + done_count + closed_count
     if total_count == 0 and not malformed_dirs:
         return ""
 
+    progress_map = ta.compute_goal_progress(all_records)
+
     def sort_key(item: tuple[str, dict[str, Any]]) -> tuple[str, str]:
         """
-        Orders active records by updated_at then task directory name descending.
+        Orders records by updated_at then task directory name descending.
 
         :param item: Tuple of (directory name, task metadata dictionary)
         :returns: Sorting tuple
@@ -451,52 +475,86 @@ def build_startup_context(
         dir_name, meta_dict = item
         return (str(meta_dict.get("updated_at", "")), str(meta_dict.get("id", dir_name)))
 
+    goal_records.sort(key=sort_key, reverse=True)
     active_records.sort(key=sort_key, reverse=True)
 
     lines = [
         loc["hook_header"].format(
             root_name=root_name,
+            goals=len(goal_records),
             active=len(active_records),
+            todo=todo_count,
             done=done_count,
             closed=closed_count,
         )
     ]
 
+    def format_summary_entry(
+        dir_name: str,
+        record: dict[str, Any],
+        leading_meta: str | None = None,
+        check_stale: bool = False,
+    ) -> str:
+        """
+        Formats a single goal or active task record into one compact startup bullet line.
+
+        :param dir_name: Task directory name on disk
+        :param record: Loaded task metadata dictionary
+        :param leading_meta: Optional leading metadata item (such as formatted goal progress)
+        :param check_stale: When True, appends a stale-day suffix when eligible
+        :returns: Single-line formatted Markdown bullet string
+        """
+
+        item_id = " ".join(dir_name.splitlines()).strip()
+        status_key = str(record.get("status", "in_progress"))
+        status_label = ta.collapse_single_line(str(loc["task_status"].get(status_key, status_key)))
+        updated_raw = " ".join(str(record.get("updated_at") or "-").splitlines()).strip() or "-"
+
+        if check_stale and stale_days > 0 and ta.is_stale_eligible(record):
+            try:
+                idle_days = (today_date - ta.parse_strict_iso_date(updated_raw)).days
+                if idle_days >= stale_days:
+                    status_label += loc["index_stale_suffix"].format(days=idle_days)
+            except ValueError:
+                pass
+
+        meta_parts: list[str] = []
+        if leading_meta:
+            meta_parts.append(leading_meta)
+
+        module_text = " ".join(str(record.get("module") or "").splitlines()).strip()
+        if module_text:
+            meta_parts.append(module_text)
+
+        refs_list = [
+            " ".join(item.splitlines()).strip()
+            for item in ta.normalize_refs(record.get("refs"))
+            if " ".join(item.splitlines()).strip()
+        ]
+        if refs_list:
+            meta_parts.append(", ".join(refs_list[:3]))
+
+        meta_parts.append(loc["hook_updated_prefix"].format(date=updated_raw))
+        summary = " ".join(str(record.get("summary") or record.get("title") or "").splitlines()).strip()
+        if len(summary) > MAX_SUMMARY_CHARS:
+            summary = summary[: MAX_SUMMARY_CHARS - 3].rstrip() + "..."
+
+        return f"- `{item_id}` [{status_label}] ({'; '.join(meta_parts)}): {summary}"
+
+    if goal_records:
+        lines.append(loc["hook_goals_heading"])
+        for dir_name, record in goal_records[:MAX_GOAL_ITEMS]:
+            progress_text = ta.format_goal_progress(progress_map.get(dir_name), loc)
+            lines.append(format_summary_entry(dir_name, record, leading_meta=progress_text))
+
+        if len(goal_records) > MAX_GOAL_ITEMS:
+            remaining_goals = len(goal_records) - MAX_GOAL_ITEMS
+            lines.append(loc["hook_more_goals"].format(remaining=remaining_goals, root_name=root_name))
+
     if active_records:
         lines.append(loc["hook_open_tasks_heading"])
         for dir_name, record in active_records[:MAX_ACTIVE_ITEMS]:
-            task_id = " ".join(dir_name.splitlines()).strip()
-            status_key = str(record.get("status", "in_progress"))
-            status_label = ta.collapse_single_line(str(loc["task_status"].get(status_key, status_key)))
-            updated_raw = " ".join(str(record.get("updated_at") or "-").splitlines()).strip() or "-"
-
-            if stale_days > 0 and status_key in ta.STALE_CHECK_STATUSES:
-                try:
-                    idle_days = (today_date - ta.parse_strict_iso_date(updated_raw)).days
-                    if idle_days >= stale_days:
-                        status_label += loc["index_stale_suffix"].format(days=idle_days)
-                except ValueError:
-                    pass
-
-            meta_parts: list[str] = []
-            module_text = " ".join(str(record.get("module") or "").splitlines()).strip()
-            if module_text:
-                meta_parts.append(module_text)
-
-            refs_list = [
-                " ".join(item.splitlines()).strip()
-                for item in ta.normalize_refs(record.get("refs"))
-                if " ".join(item.splitlines()).strip()
-            ]
-            if refs_list:
-                meta_parts.append(", ".join(refs_list[:3]))
-
-            meta_parts.append(loc["hook_updated_prefix"].format(date=updated_raw))
-            summary = " ".join(str(record.get("summary") or record.get("title") or "").splitlines()).strip()
-            if len(summary) > MAX_SUMMARY_CHARS:
-                summary = summary[: MAX_SUMMARY_CHARS - 3].rstrip() + "..."
-
-            lines.append(f"- `{task_id}` [{status_label}] ({'; '.join(meta_parts)}): {summary}")
+            lines.append(format_summary_entry(dir_name, record, check_stale=True))
 
         if len(active_records) > MAX_ACTIVE_ITEMS:
             remaining = len(active_records) - MAX_ACTIVE_ITEMS
@@ -556,7 +614,7 @@ def build_pre_compact_context(
             continue
 
         status_key = str(meta.get("status", "in_progress"))
-        if status_key in ("in_progress", "draft", "blocked"):
+        if status_key in ta.OPEN_TASK_STATUSES:
             active_records.append((child.name, meta))
 
     if not active_records:

@@ -1652,8 +1652,11 @@ class TaskArchiveCliTestCase(unittest.TestCase):
             raw_pack = json.loads(locale_file.read_text(encoding="utf-8"))
             self.assertEqual(set(raw_pack.keys()), set(base.keys()), f"Key mismatch in {lang}.json")
             self.assertEqual(set(raw_pack["task_status"].keys()), set(base["task_status"].keys()), lang)
+            self.assertEqual(set(raw_pack["task_type"].keys()), set(base["task_type"].keys()), lang)
+            self.assertEqual(set(raw_pack["record_kind"].keys()), set(base["record_kind"].keys()), lang)
             self.assertEqual(set(raw_pack["session_status"].keys()), set(base["session_status"].keys()), lang)
             self.assertEqual(len(raw_pack["index_headers"]), 6, lang)
+            self.assertEqual(len(raw_pack["index_goal_headers"]), 6, lang)
             self.assertEqual(len(raw_pack["sessions_headers"]), 6, lang)
 
             for key, base_val in base.items():
@@ -4831,6 +4834,1191 @@ class TaskArchiveCliTestCase(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertNotEqual(shim_fail.returncode, 0)
+
+    def test_v140_goal_type_todo_status_progress_rollup_and_index(self) -> None:
+        """
+        Verifies v1.4.0 goal item type, todo backlog status, stale exemptions, subtask progress
+        aggregation, INDEX.md layout, list/search/stats outputs, and backward compatibility.
+        """
+
+        # 1. Legacy meta.json without a 'type' field defaults to 'task' and omits Active Goals section
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "legacy-task",
+            "--title",
+            "Legacy task without type",
+            "--status",
+            "draft",
+            "--module",
+            "Core",
+            "--date",
+            "2026-12-01",
+        )
+        legacy_dir = self.archive_root / "tasks" / "20261201_legacy-task"
+        legacy_meta_path = legacy_dir / "meta.json"
+        legacy_meta = json.loads(legacy_meta_path.read_text(encoding="utf-8"))
+        legacy_meta.pop("type", None)
+        legacy_meta_path.write_text(json.dumps(legacy_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        self.run_cli("index", "--root", str(self.archive_root), "--today", "2026-12-02")
+        legacy_index = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertNotIn("## Active Goals", legacy_index)
+        self.assertIn("## Todo", legacy_index)
+        self.assertNotIn("- **Type**:", (legacy_dir / "TASK.md").read_text(encoding="utf-8"))
+        legacy_doc = self.run_cli("doctor", "--root", str(self.archive_root), "--today", "2026-12-02", "--strict")
+        self.assertIn("FINDINGS=0", legacy_doc.stdout)
+
+        # 2. Create a long-running goal and linked subtasks spanning done/active/todo/abandoned
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "arch-v2",
+            "--title",
+            "Architecture v2 Goal",
+            "--type",
+            "goal",
+            "--status",
+            "in_progress",
+            "--module",
+            "Platform",
+            "--summary",
+            "Coordinate platform v2 milestones",
+            "--date",
+            "2026-12-01",
+        )
+        goal_id = "20261201_arch-v2"
+        goal_md = (self.archive_root / "tasks" / goal_id / "TASK.md").read_text(encoding="utf-8")
+        self.assertIn("- **Type**: Goal (`goal`)", goal_md)
+
+        for slug, title, status in (
+            ("sub-done", "Finished subtask", "done"),
+            ("sub-active", "Active subtask", "in_progress"),
+            ("sub-todo", "Planned backlog subtask", "todo"),
+            ("sub-dropped", "Dropped experiment", "abandoned"),
+        ):
+            self.run_cli(
+                "init",
+                "--root",
+                str(self.archive_root),
+                "--slug",
+                slug,
+                "--title",
+                title,
+                "--status",
+                status,
+                "--parent",
+                goal_id,
+                "--module",
+                "Platform",
+                "--date",
+                "2026-12-01",
+            )
+
+        # 3. After 30 days, only draft/in_progress normal tasks are flagged stale; goal and todo are exempt
+        self.run_cli("index", "--root", str(self.archive_root), "--today", "2026-12-31")
+        idx_text = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "(Active Goals: 1, Active/Draft/Blocked: 2, Todo: 1, Done: 1, Abandoned/Archived: 1)",
+            idx_text,
+        )
+        self.assertIn("## Active Goals", idx_text)
+        self.assertIn("| Goal | Status | Progress | Module | Updated | Summary |", idx_text)
+        self.assertIn("1/3 done (1 active, 1 todo)", idx_text)
+        self.assertIn("## Todo", idx_text)
+
+        # Open goal appears only in Active Goals, not duplicated in Active/Draft/Blocked or Todo sections
+        goals_sec, rest_after_goals = idx_text.split("## Active, Draft, and Blocked", 1)
+        self.assertIn(goal_id, goals_sec)
+        self.assertNotIn(goal_id, rest_after_goals)
+
+        # Todo task and active goals are never marked stale; active/draft tasks are marked stale
+        goals_table = goals_sec.split("## Active Goals", 1)[1]
+        active_sec = rest_after_goals.split("## Todo", 1)[0]
+        todo_sec = idx_text.split("## Todo", 1)[1].split("## Completed", 1)[0]
+        self.assertIn("20261201_sub-todo", todo_sec)
+        self.assertNotIn("stale", todo_sec)
+        self.assertNotIn("stale", goals_table)
+        self.assertIn("(stale 30d)", active_sec)
+
+        # Generated INDEX.md with Active Goals and Todo passes built-in markdown_lint with zero issues
+        lint_script = SCRIPT_PATH.parent / "markdown_lint.py"
+        lint_proc = subprocess.run(
+            [sys.executable, "-B", str(lint_script), str(self.archive_root / "INDEX.md")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(lint_proc.returncode, 0, lint_proc.stdout + lint_proc.stderr)
+
+        # 4. Verify list, search, and stats behavior with --type and todo status
+        list_goals = self.run_cli("list", "--root", str(self.archive_root), "--type", "goal", "--json")
+        goals_payload = json.loads(list_goals.stdout)
+        self.assertEqual(goals_payload["count"], 1)
+        self.assertEqual(goals_payload["tasks"][0]["type"], "goal")
+        self.assertEqual(
+            goals_payload["tasks"][0]["progress"],
+            {"total": 4, "effective_total": 3, "done": 1, "active": 1, "todo": 1, "closed": 1},
+        )
+
+        list_goals_plain = self.run_cli("list", "--root", str(self.archive_root), "--type", "goal")
+        self.assertIn("[In Progress [Goal]]", list_goals_plain.stdout)
+        self.assertIn("1/3 done (1 active, 1 todo)", list_goals_plain.stdout)
+
+        list_active = self.run_cli("list", "--root", str(self.archive_root), "--active", "--json")
+        active_ids = {item["id"] for item in json.loads(list_active.stdout)["tasks"]}
+        self.assertNotIn("20261201_sub-todo", active_ids)
+        self.assertIn("20261201_sub-active", active_ids)
+
+        list_todo = self.run_cli("list", "--root", str(self.archive_root), "--status", "todo", "--json")
+        self.assertEqual([item["id"] for item in json.loads(list_todo.stdout)["tasks"]], ["20261201_sub-todo"])
+
+        search_goals = self.run_cli("search", "--root", str(self.archive_root), "--type", "goal")
+        self.assertIn("MATCHES=1", search_goals.stdout)
+        self.assertIn("[In Progress [Goal]]", search_goals.stdout)
+
+        stats_json = json.loads(
+            self.run_cli("stats", "--root", str(self.archive_root), "--today", "2026-12-31", "--json").stdout
+        )
+        self.assertEqual(stats_json["tasks"]["total"], 6)
+        self.assertEqual(stats_json["tasks"]["goals"], 1)
+        self.assertEqual(stats_json["tasks"]["active"], 2)
+        self.assertEqual(stats_json["tasks"]["todo"], 1)
+        self.assertEqual(stats_json["tasks"]["done"], 1)
+        self.assertEqual(stats_json["tasks"]["closed"], 1)
+        self.assertEqual(stats_json["tasks"]["stale"], 2)
+
+        # 5. checkpoint supports --type alongside --kind (evidence routing) without CLI conflict
+        report_src = self.workspace / "milestone-report.txt"
+        report_src.write_text("ok\n", encoding="utf-8")
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261201_legacy-task",
+            "--type",
+            "goal",
+            "--status",
+            "done",
+            "--close-sessions",
+            "--kind",
+            "report",
+            "--from",
+            str(report_src),
+            "--note",
+            "Promoted and completed goal",
+            "--date",
+            "2026-12-31",
+        )
+        idx_after_close = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        done_sec = idx_after_close.split("## Completed", 1)[1].split("## Abandoned and Archived", 1)[0]
+        self.assertIn("Done [Goal]", done_sec)
+
+        # Closing the remaining open goal removes the Active Goals section completely
+        self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            goal_id,
+            "--status",
+            "done",
+            "--close-sessions",
+            "--date",
+            "2026-12-31",
+        )
+        final_index = (self.archive_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertNotIn("## Active Goals", final_index)
+
+        # 6. Verify Chinese localization rendering for goals and todo sections
+        zh_root = self.workspace / "zh_goal_arch" / ".agent-archive"
+        self.run_cli(
+            "init",
+            "--root",
+            str(zh_root),
+            "--lang",
+            "zh",
+            "--slug",
+            "zh-goal",
+            "--title",
+            "中文阶段目标",
+            "--type",
+            "goal",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-25",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(zh_root),
+            "--slug",
+            "zh-sub-done",
+            "--title",
+            "已完成子任务",
+            "--status",
+            "done",
+            "--parent",
+            "20261225_zh-goal",
+            "--date",
+            "2026-12-25",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(zh_root),
+            "--slug",
+            "zh-sub-todo",
+            "--title",
+            "待办子任务",
+            "--status",
+            "todo",
+            "--parent",
+            "20261225_zh-goal",
+            "--date",
+            "2026-12-25",
+        )
+        zh_index = (zh_root / "INDEX.md").read_text(encoding="utf-8")
+        self.assertIn("## 活跃目标", zh_index)
+        self.assertIn("## 待办", zh_index)
+        self.assertIn("1/2 已完成（进行中 0，待办 1）", zh_index)
+
+    def test_v140_unchecked_todos_hint_goal_ready_advisory_and_validation(self) -> None:
+        """
+        Verifies non-blocking HINT [unchecked_todos] on done transitions (skipping code fences),
+        doctor advisories (unchecked_todos and goal_ready_to_close), and schema/override validation.
+        """
+
+        # 1. Seed a goal and two subtasks; put unchecked checkboxes in prose and inside a code fence
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "ship-v14",
+            "--title",
+            "Ship v1.4",
+            "--type",
+            "goal",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-20",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "impl-core",
+            "--title",
+            "Implement core",
+            "--status",
+            "in_progress",
+            "--parent",
+            "20261220_ship-v14",
+            "--date",
+            "2026-12-20",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "dropped-goal",
+            "--title",
+            "Goal with only abandoned child",
+            "--type",
+            "goal",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-20",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "abandoned-child",
+            "--title",
+            "Abandoned child",
+            "--status",
+            "abandoned",
+            "--parent",
+            "20261220_dropped-goal",
+            "--date",
+            "2026-12-20",
+        )
+
+        impl_md = self.archive_root / "tasks" / "20261220_impl-core" / "TASK.md"
+        base_text = impl_md.read_text(encoding="utf-8")
+        appended_text = (
+            base_text
+            + "\n- [x] Finished item\n"
+            + "- [ ] Leftover prose todo\n"
+            + "1. [ ] Numbered leftover todo\n\n"
+            + "```markdown\n"
+            + "- [ ] Example inside code fence must be ignored\n"
+            + "```\n"
+        )
+        impl_md.write_text(appended_text, encoding="utf-8")
+
+        # 2. Both set-status and checkpoint emit non-blocking HINT [unchecked_todos] with exact prose count
+        set_proc = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_impl-core",
+            "--status",
+            "done",
+            "--close-sessions",
+            "--date",
+            "2026-12-25",
+        )
+        self.assertIn("HINT [unchecked_todos]", set_proc.stdout)
+        self.assertIn("2 unchecked", set_proc.stdout)
+
+        cp_proc = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_impl-core",
+            "--status",
+            "done",
+            "--note",
+            "Re-verified done checkpoint",
+            "--date",
+            "2026-12-25",
+        )
+        self.assertIn("HINT [unchecked_todos]", cp_proc.stdout)
+        self.assertIn("2 unchecked", cp_proc.stdout)
+
+        # 3. doctor --strict reports unchecked_todos and goal_ready_to_close as ADVISORIES (FINDINGS=0)
+        doc_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-25",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", doc_proc.stdout)
+        self.assertIn("ADVISORIES=2", doc_proc.stdout)
+        self.assertIn("[unchecked_todos] 20261220_impl-core:", doc_proc.stdout)
+        self.assertIn("[goal_ready_to_close] 20261220_ship-v14:", doc_proc.stdout)
+        self.assertNotIn("20261220_dropped-goal", doc_proc.stdout)
+
+        # 4. Legacy subset custom overrides remain valid; invalid task_type / index_goal_headers / meta.type fail
+        cfg_path = self.archive_root / "config.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "lang": "en",
+                    "overrides": {
+                        "en": {
+                            "index_totals": "Total {total} ({active}/{done}/{closed})",
+                            "hook_header": "Archive {root_name}: {active}/{done}/{closed}",
+                            "task_type": {"goal": "Milestone"},
+                            "index_goal_headers": ["G", "S", "P", "M", "U", "D"],
+                        }
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        valid_override_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-25",
+            "--strict",
+        )
+        self.assertIn("FINDINGS=0", valid_override_doc.stdout)
+
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "lang": "en",
+                    "overrides": {
+                        "en": {
+                            "task_type": {"epic": "Invalid"},
+                            "index_goal_headers": ["Only", "Two"],
+                        }
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        bad_cfg_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-25",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("task_type", bad_cfg_doc.stdout)
+        self.assertIn("index_goal_headers", bad_cfg_doc.stdout)
+
+        # Invalid meta.json type value is flagged as malformed_meta
+        cfg_path.unlink()
+        goal_meta_path = self.archive_root / "tasks" / "20261220_ship-v14" / "meta.json"
+        bad_meta = json.loads(goal_meta_path.read_text(encoding="utf-8"))
+        bad_meta["type"] = "epic"
+        goal_meta_path.write_text(json.dumps(bad_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        bad_type_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-25",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("malformed_meta", bad_type_doc.stdout)
+        self.assertIn("Unsupported task type", bad_type_doc.stdout)
+
+    def test_v140_structured_records_dedup_changelog_and_recall(self) -> None:
+        """
+        Verifies checkpoint --decision/--ruled-out/--finding, log-change --kind, deduplication,
+        CHANGELOG.md Markdown hygiene, and cross-task recall filtering/sorting/JSON output.
+        """
+
+        # 1. Seed two tasks in different modules
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "auth-refresh",
+            "--title",
+            "Auth token refresh",
+            "--status",
+            "in_progress",
+            "--module",
+            "Auth",
+            "--ref",
+            "PR#42",
+            "--date",
+            "2026-12-20",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "storage-lru",
+            "--title",
+            "Storage LRU tuning",
+            "--status",
+            "done",
+            "--module",
+            "Storage",
+            "--date",
+            "2026-12-19",
+        )
+
+        # 2. Single structured record via checkpoint with --reason (no --note/--change-title needed)
+        cp_ruled = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_auth-refresh",
+            "--ruled-out",
+            "Cross-tab lock via localStorage",
+            "--reason",
+            "Safari private mode drops storage events intermittently",
+            "--date",
+            "2026-12-21",
+        )
+        self.assertIn("RECORDS_ADDED=1", cp_ruled.stdout)
+        self.assertNotIn("HINT [changelog_skipped]", cp_ruled.stdout)
+        self.assertIn("MARKDOWN_ISSUES=0", cp_ruled.stdout)
+
+        # Re-running the same (kind, text, reason) refreshes date monotonically without duplicating
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_auth-refresh",
+            "--ruled-out",
+            "Cross-tab lock via localStorage",
+            "--reason",
+            "Safari private mode drops storage events intermittently",
+            "--date",
+            "2026-12-22",
+        )
+        self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_auth-refresh",
+            "--ruled-out",
+            "Cross-tab lock via localStorage",
+            "--reason",
+            "Safari private mode drops storage events intermittently",
+            "--date",
+            "2026-12-21",
+        )
+        auth_meta = json.loads(
+            (self.archive_root / "tasks" / "20261220_auth-refresh" / "meta.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(auth_meta["records"]), 1)
+        self.assertEqual(auth_meta["records"][0]["date"], "2026-12-22")
+        self.assertEqual(
+            auth_meta["records"][0]["reason"],
+            "Safari private mode drops storage events intermittently",
+        )
+
+        # 3a. Multiple structured records without --note render under localized Key Records heading
+        #     and populate explicit session summary via fallback_record_summary when omitted
+        cp_multi_only = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_auth-refresh",
+            "--decision",
+            "Rotate refresh token on every reuse",
+            "--finding",
+            "Clock skew exceeded 15s on legacy mobile clients",
+            "--agent",
+            "Codex",
+            "--session-id",
+            "codex-rec-fallback",
+            "--date",
+            "2026-12-22",
+        )
+        self.assertIn("RECORDS_ADDED=2", cp_multi_only.stdout)
+        self.assertIn("MARKDOWN_ISSUES=0", cp_multi_only.stdout)
+        auth_meta_after_fallback = json.loads(
+            (self.archive_root / "tasks" / "20261220_auth-refresh" / "meta.json").read_text(encoding="utf-8")
+        )
+        fallback_sess = next(
+            s for s in auth_meta_after_fallback["sessions"] if s["session_id"] == "codex-rec-fallback"
+        )
+        self.assertEqual(fallback_sess["summary"], "[Decision] Rotate refresh token on every reuse")
+        auth_changelog_mid = (
+            self.archive_root / "tasks" / "20261220_auth-refresh" / "CHANGELOG.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("## 2026-12-22 - Key Records", auth_changelog_mid)
+
+        # 3b. Multiple structured records combined with --note merge cleanly under one CHANGELOG entry
+        cp_multi = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_auth-refresh",
+            "--note",
+            "Finalized sliding token window",
+            "--decision",
+            "Use dual-token sliding expiration instead of silent re-login",
+            "--finding",
+            "Legacy lock added 180ms p95 latency under burst load",
+            "--reason",
+            "Prevent concurrent refresh storms",
+            "--date",
+            "2026-12-23",
+        )
+        self.assertIn("RECORDS_ADDED=2", cp_multi.stdout)
+        self.assertIn("MARKDOWN_ISSUES=0", cp_multi.stdout)
+        auth_changelog = (
+            self.archive_root / "tasks" / "20261220_auth-refresh" / "CHANGELOG.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("- **[Decision]**: Use dual-token sliding expiration instead of silent re-login", auth_changelog)
+        self.assertIn("- **[Finding]**: Legacy lock added 180ms p95 latency under burst load", auth_changelog)
+
+        # 4. log-change --kind mirrors a structured record into meta.json
+        lc_proc = self.run_cli(
+            "log-change",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261219_storage-lru",
+            "--title",
+            "Cache benchmark",
+            "--summary",
+            "LRU cap at 256 MB keeps RSS flat under replay",
+            "--reason",
+            "Measured over 24h production trace",
+            "--kind",
+            "finding",
+            "--date",
+            "2026-12-24",
+        )
+        self.assertIn("RECORDS_ADDED=1", lc_proc.stdout)
+
+        # 5. Upfront validation rejects blank structured flags and dangling --reason
+        blank_flag = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_auth-refresh",
+            "--decision",
+            "   ",
+            expect_ok=False,
+        )
+        self.assertNotEqual(blank_flag.returncode, 0)
+
+        dangling_reason = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_auth-refresh",
+            "--reason",
+            "No target entry",
+            expect_ok=False,
+        )
+        self.assertNotEqual(dangling_reason.returncode, 0)
+
+        # 6. Cross-task recall filters by module, kind, status, task, keyword, limit, and JSON
+        recall_all = json.loads(self.run_cli("recall", "--root", str(self.archive_root), "--json").stdout)
+        self.assertEqual(recall_all["count"], 6)
+        self.assertEqual(recall_all["total_matched"], 6)
+        # Newest record date (2026-12-24) comes first
+        self.assertEqual(recall_all["records"][0]["task_id"], "20261219_storage-lru")
+        self.assertEqual(recall_all["records"][0]["kind"], "finding")
+
+        recall_auth = self.run_cli("recall", "--root", str(self.archive_root), "--module", "Auth")
+        self.assertIn("RECORDS=5", recall_auth.stdout)
+        self.assertIn("[Ruled Out] 2026-12-22 (`20261220_auth-refresh`, Auth):", recall_auth.stdout)
+        self.assertIn("Reason: Safari private mode drops storage events intermittently", recall_auth.stdout)
+
+        recall_done_status = json.loads(
+            self.run_cli("recall", "--root", str(self.archive_root), "--status", "done", "--json").stdout
+        )
+        self.assertEqual(recall_done_status["count"], 1)
+        self.assertEqual(recall_done_status["records"][0]["task_id"], "20261219_storage-lru")
+
+        recall_safari = json.loads(
+            self.run_cli("recall", "safari", "--root", str(self.archive_root), "--kind", "ruled_out", "--json").stdout
+        )
+        self.assertEqual(recall_safari["count"], 1)
+        self.assertEqual(recall_safari["records"][0]["text"], "Cross-tab lock via localStorage")
+
+        recall_limited = json.loads(
+            self.run_cli("recall", "--root", str(self.archive_root), "--limit", "2", "--json").stdout
+        )
+        self.assertEqual(recall_limited["count"], 2)
+        self.assertEqual(recall_limited["total_matched"], 6)
+
+        recall_unlimited = json.loads(
+            self.run_cli("recall", "--root", str(self.archive_root), "--limit", "0", "--json").stdout
+        )
+        self.assertEqual(recall_unlimited["count"], 6)
+
+        # Reject negative --limit and path-traversal --task values cleanly
+        neg_limit = self.run_cli("recall", "--root", str(self.archive_root), "--limit", "-1", expect_ok=False)
+        self.assertNotEqual(neg_limit.returncode, 0)
+
+        traversal_task = self.run_cli(
+            "recall", "--root", str(self.archive_root), "--task", "../escape", expect_ok=False
+        )
+        self.assertNotEqual(traversal_task.returncode, 0)
+
+        # Renamed task folder matches --task by both new folder name and original meta['id']
+        renamed_src = self.archive_root / "tasks" / "20261219_storage-lru"
+        renamed_dst = self.archive_root / "tasks" / "20261219_storage-lru-renamed"
+        renamed_src.rename(renamed_dst)
+        try:
+            by_dir = json.loads(
+                self.run_cli(
+                    "recall", "--root", str(self.archive_root), "--task", "20261219_storage-lru-renamed", "--json"
+                ).stdout
+            )
+            by_meta_id = json.loads(
+                self.run_cli(
+                    "recall", "--root", str(self.archive_root), "--task", "20261219_storage-lru", "--json"
+                ).stdout
+            )
+            self.assertEqual(by_dir["count"], 1)
+            self.assertEqual(by_meta_id["count"], 1)
+            self.assertEqual(by_meta_id["records"][0]["task_id"], "20261219_storage-lru-renamed")
+        finally:
+            renamed_dst.rename(renamed_src)
+
+        recall_empty = self.run_cli("recall", "nonexistent-keyword", "--root", str(self.archive_root))
+        self.assertIn("RECORDS=0", recall_empty.stdout)
+        self.assertIn("No matching structured records.", recall_empty.stdout)
+
+    def test_v140_sparse_archive_hint_and_records_doctor_validation(self) -> None:
+        """
+        Verifies non-blocking HINT [sparse_archive] on done transitions (skipping code fences),
+        doctor validation for malformed meta.records and config overrides.record_kind, and resilience.
+        """
+
+        # 1. Closing a freshly initialized task with untouched placeholders triggers HINT [sparse_archive]
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "sparse-task",
+            "--title",
+            "Sparse task",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-20",
+        )
+        sparse_done = self.run_cli(
+            "set-status",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_sparse-task",
+            "--status",
+            "done",
+            "--close-sessions",
+            "--date",
+            "2026-12-25",
+        )
+        self.assertIn("HINT [sparse_archive]", sparse_done.stdout)
+        self.assertIn("no milestone changelog entries or structured records", sparse_done.stdout)
+        self.assertIn("template placeholder(s)", sparse_done.stdout)
+
+        # 2. Replacing placeholders (even with a fenced TBD example) and logging a decision clears the hint
+        task_md = self.archive_root / "tasks" / "20261220_sparse-task" / "TASK.md"
+        cleaned_text = task_md.read_text(encoding="utf-8").replace(": TBD", ": Documented")
+        cleaned_text += "\n```markdown\n- **Scope**: TBD\n- **Out of Scope**: TBD\n- **Acceptance Criteria**: TBD\n```\n"
+        task_md.write_text(cleaned_text, encoding="utf-8")
+
+        rich_done = self.run_cli(
+            "checkpoint",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261220_sparse-task",
+            "--status",
+            "done",
+            "--decision",
+            "Keep single-pass parser",
+            "--reason",
+            "Zero extra memory allocations",
+            "--date",
+            "2026-12-25",
+        )
+        self.assertNotIn("HINT [sparse_archive]", rich_done.stdout)
+
+        # 3. doctor validates malformed meta.records while recall stays resilient
+        meta_path = self.archive_root / "tasks" / "20261220_sparse-task" / "meta.json"
+        corrupt_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        corrupt_meta["records"] = [
+            {"kind": "decision", "date": "2026-12-25", "text": "Valid record"},
+            {"kind": "unknown_kind", "date": "2026-12-25", "text": "Bad kind"},
+            {"kind": "finding", "date": "not-a-date", "text": "Bad date"},
+            {"kind": "ruled_out", "date": "2026-12-25", "text": "Bad reason type", "reason": 42},
+        ]
+        meta_path.write_text(json.dumps(corrupt_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        recall_resilient = json.loads(self.run_cli("recall", "--root", str(self.archive_root), "--json").stdout)
+        self.assertEqual(recall_resilient["count"], 3)
+
+        bad_rec_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-25",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("record #2", bad_rec_doc.stdout)
+        self.assertIn("record #3", bad_rec_doc.stdout)
+        self.assertIn("record #4", bad_rec_doc.stdout)
+
+        # Non-list meta.records reports invalid field
+        corrupt_meta["records"] = "bad-records-string"
+        meta_path.write_text(json.dumps(corrupt_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        bad_list_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-25",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("`records`", bad_list_doc.stdout)
+
+        # 4. doctor validates overrides.record_kind in config.json
+        corrupt_meta.pop("records", None)
+        meta_path.write_text(json.dumps(corrupt_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        cfg_path = self.archive_root / "config.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "lang": "en",
+                    "overrides": {
+                        "en": {
+                            "record_kind": {"invalid_rec": "Oops"},
+                        }
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        bad_ov_doc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--today",
+            "2026-12-25",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("valid record kind keys", bad_ov_doc.stdout)
+
+    def test_v140_doctor_task_filter_scoping_fixes_and_goal_advisory(self) -> None:
+        """
+        Verifies repeatable doctor --task scoping, missing/invalid task errors, malformed/symlink
+        task reporting, scoped --fix/--dry-run/--prune-orphaned-evidence, and sibling goal advisories.
+        """
+
+        # 1. Seed clean, stale/broken, fixable-A/B, missing-meta, and open-goal tasks
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--lang",
+            "en",
+            "--slug",
+            "clean-task",
+            "--title",
+            "Clean Task",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-25",
+        )
+        self.run_cli(
+            "init",
+            "--root",
+            str(self.archive_root),
+            "--slug",
+            "stale-broken",
+            "--title",
+            "Stale Broken Task",
+            "--status",
+            "in_progress",
+            "--date",
+            "2026-12-10",
+        )
+        stale_doc = self.archive_root / "tasks" / "20261210_stale-broken" / "TASK.md"
+        stale_doc.write_text(
+            stale_doc.read_text(encoding="utf-8") + "\nSee [missing](evidence/missing.log).\n",
+            encoding="utf-8",
+        )
+
+        # Create two fixable tasks with identical issues (missing H1, lingering session, orphan evidence)
+        for slug, sess_id in (("fix-target-a", "sess-a"), ("fix-target-b", "sess-b")):
+            self.run_cli(
+                "init",
+                "--root",
+                str(self.archive_root),
+                "--slug",
+                slug,
+                "--title",
+                f"Fix {slug}",
+                "--status",
+                "in_progress",
+                "--agent",
+                "Codex",
+                "--session-id",
+                sess_id,
+                "--date",
+                "2026-12-25",
+            )
+            task_id = f"20261225_{slug}"
+            self.run_cli(
+                "set-status",
+                "--root",
+                str(self.archive_root),
+                "--task",
+                task_id,
+                "--status",
+                "done",
+                "--date",
+                "2026-12-25",
+            )
+            t_dir = self.archive_root / "tasks" / task_id
+            t_md = t_dir / "TASK.md"
+            raw_lines = t_md.read_text(encoding="utf-8").splitlines()
+            t_md.write_text("\n".join(raw_lines[2:]) + "\n", encoding="utf-8")
+            ev_dir = t_dir / "evidence" / "screenshots"
+            ev_dir.mkdir(parents=True, exist_ok=True)
+            (ev_dir / f"orphan_{slug}.png").write_bytes(b"PNG")
+
+        # Create a task directory lacking meta.json and a stray non-directory file under tasks/
+        tasks_root = self.archive_root / "tasks"
+        missing_meta_dir = tasks_root / "20261225_no-meta-dir"
+        missing_meta_dir.mkdir(parents=True, exist_ok=True)
+        (tasks_root / "stray.txt").write_text("not a task dir\n", encoding="utf-8")
+
+        # Create two open goals whose active-scope subtasks are all done
+        for goal_slug, child_slug in (
+            ("epic-ready", "epic-child"),
+            ("other-epic-ready", "other-child"),
+        ):
+            self.run_cli(
+                "init",
+                "--root",
+                str(self.archive_root),
+                "--type",
+                "goal",
+                "--slug",
+                goal_slug,
+                "--title",
+                f"Goal {goal_slug}",
+                "--status",
+                "in_progress",
+                "--date",
+                "2026-12-25",
+            )
+            self.run_cli(
+                "init",
+                "--root",
+                str(self.archive_root),
+                "--slug",
+                child_slug,
+                "--title",
+                f"Child {child_slug}",
+                "--parent",
+                f"20261225_{goal_slug}",
+                "--status",
+                "in_progress",
+                "--date",
+                "2026-12-25",
+            )
+            self.run_cli(
+                "set-status",
+                "--root",
+                str(self.archive_root),
+                "--task",
+                f"20261225_{child_slug}",
+                "--status",
+                "done",
+                "--close-sessions",
+                "--date",
+                "2026-12-25",
+            )
+
+        # 2. Single and repeatable --task scopes SCANNED_TASKS and FINDINGS strictly
+        clean_only = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261225_clean-task",
+            "--task",
+            "20261225_clean-task",
+            "--today",
+            "2026-12-25",
+            "--strict",
+        )
+        self.assertIn("SCANNED_TASKS=1", clean_only.stdout)
+        self.assertIn("FINDINGS=0", clean_only.stdout)
+
+        pair_check = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261225_clean-task",
+            "--task",
+            "20261210_stale-broken",
+            "--today",
+            "2026-12-25",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("SCANNED_TASKS=2", pair_check.stdout)
+        self.assertIn("FINDINGS=2", pair_check.stdout)
+        self.assertIn("[stale_task] 20261210_stale-broken", pair_check.stdout)
+        self.assertIn("[link_issue] 20261210_stale-broken", pair_check.stdout)
+        self.assertNotIn("20261225_no-meta-dir", pair_check.stdout)
+        self.assertNotIn("20261225_fix-target-a", pair_check.stdout)
+        self.assertNotIn("20261225_fix-target-b", pair_check.stdout)
+
+        # 3. Non-existent, stray-file, and invalid traversal --task fail loudly
+        missing_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261225_does-not-exist",
+            "--today",
+            "2026-12-25",
+            expect_ok=False,
+        )
+        self.assertNotIn("SCANNED_TASKS=0", missing_proc.stdout)
+        self.assertIn("Task directory not found", missing_proc.stderr)
+
+        stray_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "stray.txt",
+            "--today",
+            "2026-12-25",
+            expect_ok=False,
+        )
+        self.assertIn("Task directory not found", stray_proc.stderr)
+
+        traversal_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "../escape",
+            "--today",
+            "2026-12-25",
+            expect_ok=False,
+        )
+        self.assertIn("Invalid --task", traversal_proc.stderr)
+
+        # 4. Targeted directory missing meta.json (and symlink when OS allows) reports [malformed_meta]
+        no_meta_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261225_no-meta-dir",
+            "--today",
+            "2026-12-25",
+            "--strict",
+            expect_ok=False,
+        )
+        self.assertIn("SCANNED_TASKS=0", no_meta_proc.stdout)
+        self.assertIn("FINDINGS=1", no_meta_proc.stdout)
+        self.assertIn("[malformed_meta] 20261225_no-meta-dir", no_meta_proc.stdout)
+
+        external_target = self.workspace / "external_dir"
+        external_target.mkdir(parents=True, exist_ok=True)
+        symlink_dir = tasks_root / "20261225_symlink-dir"
+        symlink_created = False
+        try:
+            os.symlink(str(external_target), str(symlink_dir), target_is_directory=True)
+            symlink_created = True
+        except (OSError, NotImplementedError):
+            symlink_created = False
+
+        if symlink_created:
+            symlink_proc = self.run_cli(
+                "doctor",
+                "--root",
+                str(self.archive_root),
+                "--task",
+                "20261225_symlink-dir",
+                "--today",
+                "2026-12-25",
+                "--strict",
+                expect_ok=False,
+            )
+            self.assertIn("SCANNED_TASKS=0", symlink_proc.stdout)
+            self.assertIn("FINDINGS=1", symlink_proc.stdout)
+            self.assertIn("[malformed_meta] 20261225_symlink-dir", symlink_proc.stdout)
+
+        # 5. Scoped --fix --prune-orphaned-evidence (and --dry-run) touches only targeted task A
+        task_a_dir = tasks_root / "20261225_fix-target-a"
+        task_b_dir = tasks_root / "20261225_fix-target-b"
+        orphan_a = task_a_dir / "evidence" / "screenshots" / "orphan_fix-target-a.png"
+        orphan_b = task_b_dir / "evidence" / "screenshots" / "orphan_fix-target-b.png"
+
+        dry_scoped = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261225_fix-target-a",
+            "--today",
+            "2026-12-25",
+            "--fix",
+            "--prune-orphaned-evidence",
+            "--dry-run",
+        )
+        self.assertIn("FIX_MODE=dry-run", dry_scoped.stdout)
+        self.assertIn("WOULD_FIX=3", dry_scoped.stdout)
+        self.assertIn("20261225_fix-target-a", dry_scoped.stdout)
+        self.assertNotIn("20261225_fix-target-b", dry_scoped.stdout)
+        self.assertTrue(orphan_a.exists())
+        self.assertTrue(orphan_b.exists())
+        self.assertFalse((task_a_dir / "TASK.md").read_text(encoding="utf-8").startswith("# "))
+
+        apply_scoped = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261225_fix-target-a",
+            "--today",
+            "2026-12-25",
+            "--fix",
+            "--prune-orphaned-evidence",
+            "--strict",
+        )
+        self.assertIn("FIX_MODE=apply", apply_scoped.stdout)
+        self.assertIn("FIXED_COUNT=3", apply_scoped.stdout)
+        self.assertIn("SCANNED_TASKS=1", apply_scoped.stdout)
+        self.assertIn("FINDINGS=0", apply_scoped.stdout)
+        self.assertTrue((task_a_dir / "TASK.md").read_text(encoding="utf-8").startswith("# Fix fix-target-a"))
+        self.assertEqual(
+            json.loads((task_a_dir / "meta.json").read_text(encoding="utf-8"))["sessions"][0]["status"],
+            "done",
+        )
+        self.assertFalse(orphan_a.exists())
+
+        # Unrelated task B remains untouched across H1, lingering session, and orphaned evidence
+        self.assertFalse((task_b_dir / "TASK.md").read_text(encoding="utf-8").startswith("# "))
+        self.assertEqual(
+            json.loads((task_b_dir / "meta.json").read_text(encoding="utf-8"))["sessions"][0]["status"],
+            "active",
+        )
+        self.assertTrue(orphan_b.exists())
+
+        # 6. Targeted open goal emits [goal_ready_to_close] using sibling subtask metadata only for itself
+        goal_proc = self.run_cli(
+            "doctor",
+            "--root",
+            str(self.archive_root),
+            "--task",
+            "20261225_epic-ready",
+            "--today",
+            "2026-12-25",
+            "--strict",
+        )
+        self.assertIn("SCANNED_TASKS=1", goal_proc.stdout)
+        self.assertIn("FINDINGS=0", goal_proc.stdout)
+        self.assertIn("ADVISORIES=1", goal_proc.stdout)
+        self.assertIn("[goal_ready_to_close] 20261225_epic-ready", goal_proc.stdout)
+        self.assertNotIn("20261225_other-epic-ready", goal_proc.stdout)
 
 
 if __name__ == "__main__":

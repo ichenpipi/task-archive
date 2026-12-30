@@ -45,7 +45,9 @@
 在已有 `.agent-archive/` 的项目里新开会话时，插件实际注入的摘要如下：
 
 ```text
-[task-archive] 检测到项目任务归档 `.agent-archive/`（进行中/待确认/阻塞：2，已完成：3，已放弃/已归档：0）。
+[task-archive] 检测到项目任务归档 `.agent-archive/`（活跃目标：1，进行中/待确认/阻塞：2，待办：1，已完成：3，已放弃/已归档：0）。
+当前活跃目标：
+- `20261201_auth-v2` [进行中] (1/3 已完成（进行中 1，待办 1）; Auth; 更新 2026-12-03): 完成认证体系 v2 升级
 当前未结束任务：
 - `20261201_auth-refresh` [进行中] (Auth; PR#42; 更新 2026-12-03): 已完成刷新流程改造，待补集成测试
 - `20261120_cache-eviction` [待确认（停滞 14 天）] (Storage; 更新 2026-11-20): 排查突发流量下 LRU 内存尖刺
@@ -65,12 +67,13 @@ Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/t
 
 归档内容本身是留在工作区本地的纯 Markdown 和 JSON（默认不进版本库，不影响团队项目），今天用 Antigravity 定方案，明天切去 Claude Code、Codex、WorkBuddy 或 Cursor 照样能接上。模板、索引、诊断和 Hook 内置 10 种语言（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`），并支持在 `config.json` 中自定义扩展。
 
-### 3. 自带体检与修复，避免归档越攒越乱
+### 3. 自带检查与修复，兼顾目标、待办与已完成归档
 
-让 AI 随手写 Markdown 笔记，过一阵子容易冒出断链、临时目录路径、状态忘改或格式写乱的问题。`checkpoint` 每次落盘都会顺手校验，`doctor` 则负责全库体检：
+让 AI 随手写 Markdown 笔记，过一阵子容易冒出断链、临时目录路径、状态忘改或格式写乱的问题。`checkpoint` 每次保存都会顺手校验，`doctor` 则负责全库检查：
 
+- 完整区分**长期目标（`--type goal`）**、**待办任务（`--status todo`）**、活跃执行任务与已完成归档：目标与待办不触发停滞告警，`INDEX.md` 自动汇总活跃目标下的子任务完成进度；支持用 `checkpoint --decision / --ruled-out / --finding` 一条命令记录关键决策、已排除尝试与中间结论，并通过 `recall` 按模块跨任务检索；标记 `done` 时若 `TASK.md` 仍留有未勾选的 `- [ ]` 条目或记录偏简略，会给出非阻断提醒。
 - 查出损坏的 `config.json` / `meta.json`、失效链接或反斜杠相对路径、正文残留的 `/tmp` / `%TEMP%` 与本机绝对路径（自动跳过代码块），以及 Markdown 语法规范问题（可在 `config.json` 用 `"markdown_lint": false` 关闭）。
-- 检出 `evidence/` 中未引用或过大的证据文件、超过阈值未更新的停滞任务（默认 7 天）、任务已完结但会话仍标为“活跃中”的残留记录，以及正文提及但未登记到 `meta.refs` 的单号。
+- 检出 `evidence/` 中未引用或过大的证据文件、超过阈值未更新的停滞任务（默认 7 天）、任务已完结但会话仍标为“活跃中”的残留记录、正文提及但未登记到 `meta.refs` 的单号，以及所有有效子任务已完成、可评估关闭的活跃目标。
 - 支持用 `doctor --fix` 自动修复缺失标题和残留活跃会话（可先 `--dry-run` 预览，按需加 `--prune-orphaned-evidence` 清理未引用证据）；配合 `list`、`stats` 和 `INDEX.md` 按月 `<details>` 折叠，任务攒多了也不乱。
 
 ## 安装方式
@@ -83,7 +86,7 @@ Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/t
 
 不用改业务项目里的文件，装完后每次新开会话都会自动检查工作区里有没有 `.agent-archive/`：
 
-- **有归档**：自动带入未结束任务（最多 8 条）、完成进度统计与异常目录提醒，支持在 Git/SVN/Hg/Perforce/UE 子目录中向上查找和多工作区汇总。在 Claude Code 与 Codex 中还挂载了 `PreCompact` Hook，在上下文压缩前提醒落盘。
+- **有归档**：自动带入活跃目标（最多 3 条，附子任务进度）、未结束任务（最多 8 条）、待办/已完成/已关闭计数及异常目录提醒，支持在 Git/SVN/Hg/Perforce/UE 子目录中向上查找和多工作区汇总。在 Claude Code 与 Codex 中还挂载了 `PreCompact` Hook，在上下文压缩前提醒保存（自动排除暂未开工的 `todo` 任务）。
 - **没归档**：静默输出 `{}` 退出，不占任何 Token，也不打扰其他项目。
 
 各客户端安装位置：
@@ -118,7 +121,7 @@ Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/t
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-或者直接把 `skills/task-archive/`（含 `SKILL.md`、`scripts/` 与 `locales/`）复制到对应目录：
+或者直接把 `skills/task-archive/`（含 `SKILL.md`、`references/`、`scripts/` 与 `locales/`）复制到对应目录：
 
 | 客户端 | 项目级技能目录 | 全局技能目录 |
 | :--- | :--- | :--- |
@@ -174,18 +177,19 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `init` | 创建 `tasks/YYYYMMDD_<slug>/` 目录、生成初始文档、按需登记首个会话并刷新 `INDEX.md` |
-| `search` | 按关键词、`--module`、`--status` 或 `--ref` 搜索任务（默认一并检索 `tasks/<id>/legacy/*.md` 中的历史旧文档，加 `--no-legacy` 可跳过） |
-| `checkpoint` | 一条命令同步完成改状态、写变更记录（支持 `--note` 快捷记录）、自动探测并刷新会话摘要、收集证据、同步头部和更新索引 |
+| `init` | 创建 `tasks/YYYYMMDD_<slug>/` 目录（支持 `--type task\|goal` 与 `--status todo\|draft\|...`）、生成初始文档、按需登记首个会话并刷新 `INDEX.md` |
+| `search` | 按关键词、`--module`、`--status`、`--type` 或 `--ref` 搜索任务（默认一并检索 `tasks/<id>/legacy/*.md` 中的历史旧文档，加 `--no-legacy` 可跳过） |
+| `recall` | 跨全部任务按关键词、`--module`、`--kind decision\|ruled_out\|finding`、`--status` 或 `--task` 检索结构化决策、已排除尝试与关键结论，支持 `--limit` 与 `--json` |
+| `checkpoint` | 一条命令同步完成改状态/类型（`--type`）、记录结构化决策/已排除尝试/关键结论（`--decision` / `--ruled-out` / `--finding`）、写变更记录（支持 `--note`）、自动探测并刷新会话摘要、收集证据、同步头部、检查 `done` 未勾选项/简略记录和更新索引 |
 | `setup-rules` | 在 `AGENTS.md` / `CLAUDE.md` / `.mdc` 或 `.claude/`、`.github/` 等隐藏规则目录中写入、更新或一键移除带起止标记的 2 行提醒规则 |
 | `log-session` | 登记或更新会话记录；新会话接手时加 `--supersede-active` 把旧会话标成“已接替” |
-| `log-change` | 向 `CHANGELOG.md` 追加修订或复审记录、合并单号并同步 `TASK.md` 头部 |
+| `log-change` | 向 `CHANGELOG.md` 追加修订或复审记录、合并单号、可选通过 `--kind` 同步写入 `meta.json` 供 `recall` 检索并同步 `TASK.md` 头部 |
 | `collect` | 把报告、日志或截图复制到 `evidence/` 并打印相对路径 Markdown 链接 |
-| `set-status` | 修改状态和摘要、同步 `TASK.md` 头部、可选关闭活跃会话并检查链接与 Markdown 格式 |
-| `doctor` | 扫描整个归档库，列出 `config.json` / 元数据异常、断链、Markdown 格式问题、未引用或过大的证据文件、停滞任务和未关闭会话（支持 `--fix` / `--dry-run` 自动修复；`--strict` 有问题时退出 1） |
-| `index` | 重建 `<root>/INDEX.md` 并标注停滞天数（加 `--save-config` 可把 `--lang`、`--stale-days` 和 `--fold-after` 写入 `config.json`） |
-| `list` | 按 `--active`、`--status`、`--module`、`--parent`、`--limit` 筛选查看任务，支持 `--json` 输出 |
-| `stats` | 汇总各状态与停滞任务数、会话数、模块分布及磁盘占用（含 `evidence/` 与 `legacy/`），支持 `--json` |
+| `set-status` | 修改状态和摘要、同步 `TASK.md` 头部、可选关闭活跃会话，并检查链接、Markdown 格式及 `done` 时的未勾选项与简略记录提示 |
+| `doctor` | 扫描归档库（可重复传入 `--task` 将检查和修复限定到指定任务），列出 `config.json` / 元数据异常、断链、Markdown 格式问题、未引用或过大的证据文件、停滞任务、未关闭会话、已完结任务的未勾选项及可关闭目标建议（支持 `--fix` / `--dry-run` 自动修复；`--strict` 有问题时退出 1） |
+| `index` | 重建 `<root>/INDEX.md`，按活跃目标、进行中、待办、已完成和已放弃/归档分组并标注停滞天数（加 `--save-config` 可把 `--lang`、`--stale-days` 和 `--fold-after` 写入 `config.json`） |
+| `list` | 按 `--active`、`--status`、`--type`、`--module`、`--parent`、`--limit` 筛选查看任务与目标进度，支持 `--json` 输出 |
+| `stats` | 汇总活跃目标、各状态与停滞任务数、会话数、模块分布及磁盘占用（含 `evidence/` 与 `legacy/`），支持 `--json` |
 
 ## 自定义语言文案（`config.json`）
 

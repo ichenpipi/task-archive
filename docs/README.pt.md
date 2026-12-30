@@ -45,7 +45,9 @@ O `task-archive` funciona como o salvamento automático (checkpoint) de um jogo.
 Este é o resumo exato adicionado pelo Plugin quando `.agent-archive/` existe:
 
 ```text
-[task-archive] Arquivo detectado em `.agent-archive/` (2 em andamento/rascunho/bloqueadas, 3 concluídas, 0 abandonadas/arquivadas).
+[task-archive] Arquivo detectado em `.agent-archive/` (1 objetivo(s) ativo(s), 2 em andamento/rascunho/bloqueadas, 1 a fazer, 3 concluídas, 0 abandonadas/arquivadas).
+Objetivos ativos:
+- `20261201_auth-v2` [Em andamento] (1/3 concluídas (1 em andamento, 1 a fazer); Auth; atualizada 2026-12-03): Concluir atualização da autenticação v2
 Tarefas abertas:
 - `20261201_auth-refresh` [Em andamento] (Auth; PR#42; atualizada 2026-12-03): Fluxo de refresh implementado; testes de integração pendentes
 - `20261120_cache-eviction` [Rascunho (parada há 14d)] (Storage; atualizada 2026-11-20): Investigar pico de memória LRU sob rajadas de carga
@@ -65,12 +67,13 @@ Perguntas rápidas e pequenos ajustes não acionam o arquivamento; apenas `/plan
 
 Como tudo fica em Markdown e JSON locais no workspace (fora do controle de versão por padrão), você pode planejar hoje no Antigravity e concluir amanhã no Claude Code, Codex, WorkBuddy ou Cursor. Modelos, índices, diagnósticos e hooks vêm em 10 idiomas (`en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`), personalizáveis via `config.json`.
 
-### 3. Higiene integrada para manter o arquivo útil no longo prazo
+### 3. Verificação e reparo integrados para objetivos, itens a fazer e arquivos concluídos
 
 Notas livres feitas por IA acumulam links quebrados, caminhos temporários, status desatualizados e formatação irregular. O `checkpoint` valida cada marco e o `doctor` audita o arquivo inteiro:
 
+- Separa claramente **objetivos de longo prazo (`--type goal`)**, **tarefas a fazer (`--status todo`)**, tarefas ativas e arquivos concluídos: objetivos e itens a fazer não disparam alertas de inatividade, o `INDEX.md` resume automaticamente o progresso das subtarefas dos objetivos ativos; permite registrar em um comando decisões-chave, tentativas descartadas e conclusões intermediárias com `checkpoint --decision / --ruled-out / --finding` e recuperá-las entre tarefas por módulo via `recall`; e marcar como `done` exibe um aviso não bloqueante caso ainda restem itens `- [ ]` desmarcados em `TASK.md` ou o registro pareça conciso demais.
 - Aponta `config.json` / `meta.json` inválidos, links quebrados ou com barra invertida, caminhos `/tmp`, `%TEMP%` e absolutos locais (ignorando blocos de código), além de violações de Markdown (desativável com `"markdown_lint": false`).
-- Identifica arquivos órfãos ou grandes demais em `evidence/`, tarefas paradas além do limite (padrão: 7 dias), tarefas fechadas ainda com sessão ativa e referências citadas em `TASK.md` ausentes em `meta.refs`.
+- Identifica arquivos órfãos ou grandes demais em `evidence/`, tarefas paradas além do limite (padrão: 7 dias), tarefas fechadas ainda com sessão ativa, referências citadas em `TASK.md` ausentes em `meta.refs`, bem como objetivos ativos cujas subtarefas válidas já foram todas concluídas e podem ser avaliados para encerramento.
 - Corrige problemas comuns com segurança via `doctor --fix` (com prévia `--dry-run` e `--prune-orphaned-evidence` opcional) e mantém arquivos extensos organizados com `list`, `stats` e recolhimento mensal `<details>` em `INDEX.md`.
 
 ## Instalação
@@ -83,7 +86,7 @@ Se preferir não configurar manualmente, cole a URL deste repositório no seu ag
 
 Instalado como plugin, cada nova sessão verifica automaticamente a existência de `.agent-archive/`:
 
-- **Arquivo encontrado**: injeta um resumo compacto (até 8 tarefas abertas, contagens de concluídas/encerradas e alertas de pastas corrompidas), com suporte a subdiretórios Git/SVN/Hg/Perforce/UE e workspaces multirraiz.
+- **Arquivo encontrado**: injeta um resumo compacto com objetivos ativos (até 3, com progresso de subtarefas), tarefas abertas (até 8), contagens de tarefas a fazer e concluídas/encerradas e alertas de pastas corrompidas, com suporte a subdiretórios Git/SVN/Hg/Perforce/UE e workspaces multirraiz. No Claude Code e no Codex, um hook `PreCompact` também lembra de salvar antes da compactação de contexto (excluindo automaticamente tarefas `todo` ainda não iniciadas).
 - **Nenhum arquivo**: sai silenciosamente com `{}` e custo zero de tokens.
 
 Configuração por cliente:
@@ -118,7 +121,7 @@ Instale via [Agent Skills CLI](https://github.com/vercel-labs/skills#install-a-s
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-Ou copie `skills/task-archive/` (`SKILL.md`, `scripts/` e `locales/`) para a pasta de skills do seu cliente:
+Ou copie `skills/task-archive/` (`SKILL.md`, `references/`, `scripts/` e `locales/`) para a pasta de skills do seu cliente:
 
 | Cliente | Caminho da skill no projeto | Caminho global da skill |
 | :--- | :--- | :--- |
@@ -174,18 +177,19 @@ Cada pasta de tarefa reúne tudo o que é preciso para retomar o trabalho do zer
 
 | Comando | O que faz |
 | :--- | :--- |
-| `init` | Cria `tasks/YYYYMMDD_<slug>/`, escreve arquivos iniciais, registra opcionalmente a sessão inicial e atualiza `INDEX.md` |
-| `search` | Busca tarefas por palavra-chave, `--module`, `--status` ou `--ref` (inclui notas migradas somente leitura em `tasks/<id>/legacy/*.md`, exceto com `--no-legacy`) |
-| `checkpoint` | Atualiza status, changelog (`--note` ou `--change-title`/`--change-summary`), resumo de sessão autodetectado, evidências, cabeçalho de `TASK.md` e `INDEX.md` de uma vez |
+| `init` | Cria `tasks/YYYYMMDD_<slug>/` (com `--type task\|goal` e `--status todo\|draft\|...`), escreve arquivos iniciais, registra opcionalmente a sessão inicial e atualiza `INDEX.md` |
+| `search` | Busca tarefas por palavra-chave, `--module`, `--status`, `--type` ou `--ref` (inclui notas migradas somente leitura em `tasks/<id>/legacy/*.md`, exceto com `--no-legacy`) |
+| `recall` | Recupera decisões estruturadas, tentativas descartadas e conclusões-chave entre todas as tarefas por palavra-chave, `--module`, `--kind decision\|ruled_out\|finding`, `--status` ou `--task`, com suporte a `--limit` e `--json` |
+| `checkpoint` | Atualiza status/tipo (`--type`), registra decisões estruturadas/tentativas descartadas/conclusões-chave (`--decision` / `--ruled-out` / `--finding`), changelog (`--note` ou `--change-title`/`--change-summary`), resumo de sessão autodetectado, evidências, cabeçalho de `TASK.md`, verificação ao marcar `done` (itens `- [ ]` desmarcados e registros concisos demais) e `INDEX.md` de uma vez |
 | `setup-rules` | Adiciona, atualiza ou remove de forma limpa a regra gerenciada de 2 linhas em `AGENTS.md`, `CLAUDE.md`, `.mdc` ou pastas ocultas de regras (`.claude/`, `.github/`, `.codex/`, `.agents/`) |
 | `log-session` | Adiciona ou atualiza uma linha de sessão; use `--supersede-active` ao assumir uma tarefa interrompida |
-| `log-change` | Acrescenta uma nota de iteração/review ao `CHANGELOG.md`, mescla referências e sincroniza o cabeçalho de `TASK.md` |
+| `log-change` | Acrescenta uma nota de iteração/review ao `CHANGELOG.md`, mescla referências, grava opcionalmente em `meta.json` via `--kind` para consulta no `recall` e sincroniza o cabeçalho de `TASK.md` |
 | `collect` | Copia relatórios, logs ou capturas para `evidence/` e imprime links Markdown relativos |
-| `set-status` | Atualiza status e resumo, sincroniza o cabeçalho de `TASK.md`, encerra sessões ativas opcionalmente e checa links e formatação Markdown |
-| `doctor` | Audita todo o arquivo em busca de `config.json` ou metadados inválidos, riscos de link, formatação Markdown, evidências órfãs ou grandes, tarefas paradas e sessões não encerradas (`--fix` / `--dry-run` repara com segurança; `--strict` retorna 1) |
-| `index` | Reconstrói `<root>/INDEX.md` com marcadores de inatividade (use `--save-config` para salvar `--lang` / `--stale-days` / `--fold-after` em `config.json`) |
-| `list` | Lista tarefas com filtros `--active`, `--status`, `--module`, `--parent`, `--limit` e saída `--json` |
-| `stats` | Resume contagens de tarefas, sessões, módulos e uso de disco (`evidence/` e `legacy/`), com `--json` |
+| `set-status` | Atualiza status e resumo, sincroniza o cabeçalho de `TASK.md`, encerra sessões ativas opcionalmente e checa links, formatação Markdown e avisos ao marcar `done` (itens `- [ ]` desmarcados e registros concisos demais) |
+| `doctor` | Audita o arquivo (use `--task` repetível para limitar auditoria e reparos a tarefas específicas) em busca de `config.json` ou metadados inválidos, riscos de link, formatação Markdown, evidências órfãs ou grandes, tarefas paradas, sessões não encerradas, itens desmarcados em tarefas `done` e objetivos prontos para encerrar (`--fix` / `--dry-run` repara com segurança; `--strict` retorna 1) |
+| `index` | Reconstrói `<root>/INDEX.md` agrupado por objetivos ativos, em andamento, a fazer, concluídas e abandonadas/arquivadas com marcadores de inatividade (use `--save-config` para salvar `--lang` / `--stale-days` / `--fold-after` em `config.json`) |
+| `list` | Lista tarefas e progresso de objetivos com filtros `--active`, `--status`, `--type`, `--module`, `--parent`, `--limit` e saída `--json` |
+| `stats` | Resume objetivos ativos, contagens de tarefas por status/paradas/inválidas, sessões, módulos e uso de disco (`evidence/` e `legacy/`), com `--json` |
 
 ## Rótulos de idioma personalizados (`config.json`)
 

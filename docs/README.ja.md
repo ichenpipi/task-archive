@@ -45,7 +45,9 @@ AI エージェントと複数ステップの作業を進めていると、会�
 `.agent-archive/` が存在するプロジェクトで新規セッションを開くと、Plugin は次の要約を自動挿入します：
 
 ```text
-[task-archive] プロジェクトアーカイブ `.agent-archive/` を検出しました（進行中/下書き/ブロック中：2、完了：3、中止/アーカイブ済み：0）。
+[task-archive] プロジェクトアーカイブ `.agent-archive/` を検出しました（アクティブ目標：1、進行中/下書き/ブロック中：2、未着手：1、完了：3、中止/アーカイブ済み：0）。
+現在のアクティブ目標：
+- `20261201_auth-v2` [進行中] (1/3 完了（進行中 1、未着手 1）; Auth; 更新 2026-12-03): 認証基盤 v2 への移行を完了
 未完了タスク：
 - `20261201_auth-refresh` [進行中] (Auth; PR#42; 更新 2026-12-03): トークン更新フロー実装済み、結合テスト待ち
 - `20261120_cache-eviction` [下書き（14 日滞留）] (Storage; 更新 2026-11-20): バースト負荷時の LRU メモリ急増を調査
@@ -65,13 +67,14 @@ Skill: `<plugin-dir>/skills/task-archive/SKILL.md` | CLI: `<plugin-dir>/skills/t
 
 アーカイブ本体はワークスペースローカルのプレーンな Markdown と JSON（既定ではバージョン管理対象外）なので、今日 Antigravity で立てた計画を明日 Claude Code、Codex、WorkBuddy、Cursor でそのまま続けられます。テンプレート・索引・診断・Hook は 10 言語（`en`、`zh`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`）を標準搭載し、`config.json` で独自拡張もできます。
 
-### 3. 組み込みの健全性チェックと自動修復で破綻を防ぐ
+### 3. 組み込みの健全性チェックと自動修復（目標・未着手・完了アーカイブに対応）
 
 AI に任せきりの Markdown メモは、リンク切れ・一時パス残留・未更新ステータス・書式崩れが溜まりがちです。`checkpoint` は毎回の更新時に軽量チェックを走らせ、`doctor` がアーカイブ全体を監査します：
 
+- **長期目標（`--type goal`）**、**未着手タスク（`--status todo`）**、進行中タスク、完了アーカイブを明確に区別します。目標と未着手タスクは滞留警告の対象外となり、`INDEX.md` がアクティブ目標配下のサブタスク進捗を自動集計します。`checkpoint --decision / --ruled-out / --finding` の 1 コマンドで重要な決定、却下した試行、中間結論を記録でき、`recall` でモジュール別にタスク横断で呼び出せます。`done` に更新する際、`TASK.md` に未チェックの `- [ ]` 項目が残っている場合や記録が簡略すぎる場合は、処理を止めずに注意喚起します。
 - 破損した `config.json` / `meta.json`、リンク切れやバックスラッシュ相対パス、`/tmp` / `%TEMP%` やローカル絶対パス（コードフェンス内は除外）、Markdown 書式違反（`config.json` の `"markdown_lint": false` で無効化可）を検出します。
-- `evidence/` の未参照ファイルや大容量ファイル、停滞しきい値（既定 7 日）を超えた未更新タスク、完了済みなのにアクティブなセッションが残るタスク、`TASK.md` 本文にあって `meta.refs` に未登録の参照番号を洗い出します。
-- `doctor --fix`（`--dry-run` プレビューや任意の `--prune-orphaned-evidence` 対応）で安全に修復でき、`list`、`stats`、`INDEX.md` の月別 `<details>` 折りたたみにより長期運用でも見通しを保てます。
+- `evidence/` の未参照ファイルや大容量ファイル、停滞しきい値（既定 7 日）を超えた未更新タスク、完了済みなのにアクティブなセッションが残るタスク、`TASK.md` 本文にあって `meta.refs` に未登録の参照番号、そして有効なサブタスクがすべて完了しクローズを検討できるアクティブ目標を洗い出します。
+- `doctor --fix` で欠落した見出しや残存アクティブセッションを安全に修復でき（`--dry-run` プレビューや任意の `--prune-orphaned-evidence` による未参照証跡の削除に対応）、`list`、`stats`、`INDEX.md` の月別 `<details>` 折りたたみにより長期運用でも見通しを保てます。
 
 ## インストール
 
@@ -83,7 +86,7 @@ Python 3.8+ のみで動作し、外部パッケージは不要です。どち�
 
 プラグインを導入すると、新しいセッション開始時に `.agent-archive/` の有無を自動チェックします。
 
-- **アーカイブあり**：未完了タスクの簡潔なサマリー（最大 8 件＋完了・終了件数＋破損ディレクトリ警告）をコンテキストへ自動注入。Git/SVN/Hg/Perforce/UE サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。
+- **アーカイブあり**：アクティブ目標（最大 3 件、サブタスク進捗付き）、未完了タスク（最大 8 件）、未着手/完了/終了済みの件数、異常ディレクトリ警告をコンテキストへ自動注入し、Git/SVN/Hg/Perforce/UE サブディレクトリからの上位探索やマルチルートワークスペースにも対応します。Claude Code と Codex では `PreCompact` Hook も組み込まれており、コンテキスト圧縮前に保存をリマインドします（未着手の `todo` タスクは自動除外）。
 - **アーカイブなし**：`{}` を返して静かに終了し、トークンを消費しません。
 
 各クライアントへの導入方法：
@@ -118,7 +121,7 @@ Python 3.8+ のみで動作し、外部パッケージは不要です。どち�
 npx skills add https://github.com/ichenpipi/task-archive --skill task-archive
 ```
 
-または `skills/task-archive/`（`SKILL.md`、`scripts/`、`locales/`）をお使いのクライアントのスキルディレクトリへコピーします。
+または `skills/task-archive/`（`SKILL.md`、`references/`、`scripts/`、`locales/`）をお使いのクライアントのスキルディレクトリへコピーします。
 
 | クライアント | プロジェクト単位のスキルパス | グローバルスキルパス |
 | :--- | :--- | :--- |
@@ -174,18 +177,19 @@ python -B "<skill directory>/scripts/task_archive.py" --help
 
 | コマンド | 概要 |
 | :--- | :--- |
-| `init` | `tasks/YYYYMMDD_<slug>/` を作成し、初期ドキュメント生成・必要に応じた初回セッション登録・`INDEX.md` 更新を実行 |
-| `search` | キーワード、`--module`、`--status`、`--ref` でタスク検索（`--no-legacy` 指定時を除き `tasks/<id>/legacy/*.md` の移行済み読み取り専用ノートも対象） |
-| `checkpoint` | ステータス、変更履歴（`--note` 簡易指定対応）、自動検出セッション要約、証跡ファイル、`TASK.md` ヘッダ、`INDEX.md` を 1 回で更新 |
+| `init` | `tasks/YYYYMMDD_<slug>/` を作成し（`--type task\|goal`、`--status todo\|draft\|...` 対応）、初期ドキュメント生成・必要に応じた初回セッション登録・`INDEX.md` 更新を実行 |
+| `search` | キーワード、`--module`、`--status`、`--type`、`--ref` でタスク検索（`--no-legacy` 指定時を除き `tasks/<id>/legacy/*.md` の移行済み読み取り専用ノートも対象） |
+| `recall` | 全タスクを横断してキーワード、`--module`、`--kind decision\|ruled_out\|finding`、`--status`、または `--task` で構造化された決定、却下した試行、重要な結論を呼び出し（`--limit` と `--json` 対応） |
+| `checkpoint` | ステータス/種別（`--type`）、構造化された決定/却下した試行/重要な結論（`--decision` / `--ruled-out` / `--finding`）、変更履歴（`--note` 対応）、自動検出セッション要約、証跡ファイル、`TASK.md` ヘッダ、`done` 時の未チェック項目/簡略記録の確認、`INDEX.md` を 1 回で更新 |
 | `setup-rules` | `AGENTS.md` / `CLAUDE.md` / `.mdc` や `.claude/`・`.github/` などの隠しルール配下に管理対象の 2 行リマインドルールを追加・更新・削除 |
 | `log-session` | セッション行を追加・更新。引き継ぎ時は `--supersede-active` で旧アクティブセッションを自動置換 |
-| `log-change` | `CHANGELOG.md` に変更・レビュー記録を追記し、チケット参照を統合して `TASK.md` ヘッダを同期 |
+| `log-change` | `CHANGELOG.md` に変更/レビュー記録を追記し、チケット参照を統合して、必要に応じて `--kind` で `meta.json` にも同期保存し（`recall` 検索対象）、`TASK.md` ヘッダを同期 |
 | `collect` | レポート・ログ・スクリーンショットを `evidence/` にコピーし、相対 Markdown リンクを出力 |
-| `set-status` | ステータスと要約を更新し、`TASK.md` ヘッダ同期・任意のセッション終了・リンクおよび Markdown 形式検査を実行 |
-| `doctor` | アーカイブ全体を検査し、`config.json` / メタデータ異常・リンク問題・Markdown 形式・未参照/大容量証跡・滞留タスク・未終了セッションを検出（`--fix` / `--dry-run` で安全修復、`--strict` で異常時終了コード 1） |
-| `index` | `<root>/INDEX.md` を再生成し滞留日数を付与（`--save-config` で `--lang` / `--stale-days` / `--fold-after` を `config.json` に保存） |
-| `list` | `--active`、`--status`、`--module`、`--parent`、`--limit` でタスクを一覧表示（`--json` 対応） |
-| `stats` | タスク件数・滞留/異常数・セッション数・モジュール分布・ディスク使用量（`evidence/` と `legacy/`）を集計（`--json` 対応） |
+| `set-status` | ステータスと要約を更新し、`TASK.md` ヘッダ同期、任意のセッション終了、リンクおよび Markdown 形式検査、`done` 時の未チェック項目と簡略記録の注意喚起を実行 |
+| `doctor` | アーカイブを検査し（`--task` を複数回指定して検査と修復の対象タスクを限定可能）、`config.json` / メタデータ異常・リンク問題・Markdown 形式・未参照/大容量証跡・滞留タスク・未終了セッション・完了タスクの未チェック項目・クローズ可能な目標提案を検出（`--fix` / `--dry-run` で安全修復、`--strict` で異常時終了コード 1） |
+| `index` | `<root>/INDEX.md` を再生成し、アクティブ目標・進行中・未着手・完了・中止/アーカイブ済みごとに分類して滞留日数を付与（`--save-config` で `--lang` / `--stale-days` / `--fold-after` を `config.json` に保存） |
+| `list` | `--active`、`--status`、`--type`、`--module`、`--parent`、`--limit` でタスクと目標進捗を一覧表示（`--json` 対応） |
+| `stats` | アクティブ目標・各ステータス/滞留/異常タスク数・セッション数・モジュール分布・ディスク使用量（`evidence/` と `legacy/`）を集計（`--json` 対応） |
 
 ## カスタム言語ラベル（`config.json`）
 
